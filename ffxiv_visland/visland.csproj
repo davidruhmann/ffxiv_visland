@@ -6,6 +6,7 @@
 
 		<Author>veyn, croizat</Author>
 		<Name>Visland</Name>
+		<Tags>island sanctuary;gathering;workshop;automation</Tags>
 		<InternalName>visland</InternalName>
 		<Punchline>Automate island sanctuary activities</Punchline>
 		<Description>Automate gathering, workshop assignments, etc.</Description>

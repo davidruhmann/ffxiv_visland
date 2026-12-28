@@ -47,18 +47,23 @@ public sealed class Plugin : IDalamudPlugin {
 
         Service.Interface.UiBuilder.Draw += OnDraw;
         Service.CommandManager.AddHandler("/visland", new CommandInfo(OnCommand) { HelpMessage = HelpMessage });
-        Service.Interface.UiBuilder.OpenConfigUi += () => _windowSystem.Get<GatherWindow>()!.IsOpen = true;
+        Service.Interface.UiBuilder.OpenMainUi += OpenGatherWindow;
+        Service.Interface.UiBuilder.OpenConfigUi += OpenGatherWindow;
     }
 
     public void Dispose() {
         Service.CommandManager.RemoveHandler("/visland");
         Service.Interface.UiBuilder.Draw -= OnDraw;
+        Service.Interface.UiBuilder.OpenMainUi -= OpenGatherWindow;
+        Service.Interface.UiBuilder.OpenConfigUi -= OpenGatherWindow;
         _autoGather.Dispose();
         _windowSystem.Dispose();
         Service.Dispose();
     }
 
     private void OnDraw() => _windowSystem.Draw();
+
+    private void OpenGatherWindow() => _windowSystem.Get<GatherWindow>()!.IsOpen = true;
 
     private void OnCommand(string command, string arguments) {
         Service.Log.Debug($"cmd: '{command}', args: '{arguments}'");
