@@ -259,4 +259,48 @@ public static class LocalizationKeys {
         public const string Void2ndRestThisWeek = "Workshop.Void2ndRestThisWeek";
     }
 
+    public static class NextWeek {
+        public const string IslandRequired = "NextWeek.IslandRequired";
+        public const string TooManyWorkshops = "NextWeek.TooManyWorkshops";
+        public const string MissingSchedule = "NextWeek.MissingSchedule";
+        public const string UnavailableCraft = "NextWeek.UnavailableCraft";
+        public const string InvalidSlots = "NextWeek.InvalidSlots";
+        public const string RestConflict = "NextWeek.RestConflict";
+        public const string EntryConflict = "NextWeek.EntryConflict";
+        public const string WeekOrRestChanged = "NextWeek.WeekOrRestChanged";
+        public const string AlreadyApplied = "NextWeek.AlreadyApplied";
+        public const string SubmittedCount = "NextWeek.SubmittedCount";
+        public const string AgendaTimeout = "NextWeek.AgendaTimeout";
+        public const string CycleUnavailable = "NextWeek.CycleUnavailable";
+        public const string FollowingWeek = "NextWeek.FollowingWeek";
+        public const string ThisWeek = "NextWeek.ThisWeek";
+        public const string OpenAgenda = "NextWeek.OpenAgenda";
+        public const string InvalidSchedule = "NextWeek.InvalidSchedule";
+        public const string AgendaClosed = "NextWeek.AgendaClosed";
+        public const string WorkshopClosed = "NextWeek.WorkshopClosed";
+        public const string CheckTimeout = "NextWeek.CheckTimeout";
+        public const string ReadTimeout = "NextWeek.ReadTimeout";
+        public const string Plan = "NextWeek.Plan";
+        public const string Reading = "NextWeek.Reading";
+        public const string PlanHelp = "NextWeek.PlanHelp";
+        public const string Projection = "NextWeek.Projection";
+        public const string Shortfall = "NextWeek.Shortfall";
+        public const string ApplyHelp = "NextWeek.ApplyHelp";
+        public const string Apply = "NextWeek.Apply";
+        public const string Checking = "NextWeek.Checking";
+        public const string ClosePreview = "NextWeek.ClosePreview";
+        public const string FourRequired = "NextWeek.FourRequired";
+        public const string WeekChanged = "NextWeek.WeekChanged";
+        public const string InvalidRequests = "NextWeek.InvalidRequests";
+        public const string ClipboardSource = "NextWeek.ClipboardSource";
+        public const string ArchiveSource = "NextWeek.ArchiveSource";
+        public const string RequestsChanged = "NextWeek.RequestsChanged";
+        public const string CheckingCycle = "NextWeek.CheckingCycle";
+        public const string Submitted = "NextWeek.Submitted";
+        public const string CycleWorkshop = "NextWeek.CycleWorkshop";
+        public const string Remove = "NextWeek.Remove";
+        public const string Keep = "NextWeek.Keep";
+        public const string Add = "NextWeek.Add";
+        public const string SlotChange = "NextWeek.SlotChange";
+    }
 }

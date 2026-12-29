@@ -28,6 +28,19 @@ internal unsafe class FavourReader(List<string> botNames) {
         return state;
     }
 
+    public bool IsReady() {
+        var mji = MJIManager.Instance();
+        return mji != null && mji->IsPlayerInSanctuary && mji->FavorState != null && mji->FavorState->UpdateState == 2;
+    }
+
+    public void RequestFavoursIfNeeded() {
+        var mji = MJIManager.Instance();
+        if (mji == null || !mji->IsPlayerInSanctuary)
+            throw new InvalidOperationException(Localization.GetText(LocalizationKeys.NextWeek.IslandRequired));
+        if (!IsReady())
+            mji->RequestFavorData();
+    }
+
     public string CreateFavourRequestCommand(bool nextWeek) {
         var state = RequireManager()->FavorState;
         if (state == null)

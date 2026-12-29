@@ -26,6 +26,12 @@ public unsafe class WorkshopOCImport {
     private readonly FavourReader _favourReader;
     private int _loadedSeason;
     private bool _loadedNextWeek;
+    private NextWeekFavourPlanner.Plan? _nextWeekPlan;
+    private IEnumerator<bool>? _nextWeekOperation;
+    private long _nextWeekOperationDeadline;
+    private long _nextWeekPlanWeek;
+    private string? _nextWeekStatus;
+    private bool _applyingNextWeekPlan;
 
     public WorkshopOCImport() {
         _config = Service.Config.Get<WorkshopConfig>();
@@ -36,8 +42,40 @@ public unsafe class WorkshopOCImport {
         _favourReader = new(_botNames);
     }
 
+    public void Update(bool agendaOpen) {
+        if (_nextWeekOperation == null)
+            return;
+        if (!agendaOpen) {
+            CancelNextWeekOperation();
+            _nextWeekStatus = Localization.GetText(LocalizationKeys.NextWeek.WorkshopClosed);
+            return;
+        }
+        try {
+            if (Environment.TickCount64 >= _nextWeekOperationDeadline)
+                throw new InvalidOperationException(_applyingNextWeekPlan
+                    ? Localization.GetText(LocalizationKeys.NextWeek.CheckTimeout)
+                    : Localization.GetText(LocalizationKeys.NextWeek.ReadTimeout));
+            if (_nextWeekOperation.MoveNext())
+                return;
+        }
+        catch (InvalidOperationException ex) {
+            _nextWeekStatus = ex.Message;
+            Service.Log.Warning($"Next-week favour {(_applyingNextWeekPlan ? "application" : "planning")}: {ex.Message}");
+        }
+        catch (Exception ex) {
+            _nextWeekStatus = ex.Message;
+            Service.Log.Error(ex, "Unexpected error in next-week favour operation");
+        }
+        CancelNextWeekOperation();
+    }
+
+    public void CancelNextWeekOperation() {
+        _nextWeekOperation?.Dispose();
+        _nextWeekOperation = null;
+    }
+
     public void Draw() {
-        using var globalDisable = ImRaii.Disabled(Service.TaskManager.IsBusy);
+        using var globalDisable = ImRaii.Disabled(Service.TaskManager.IsBusy || _nextWeekOperation != null);
 
         var thisSeason = _seasonDB.CurrentSeason(false);
         var nextSeason = _seasonDB.CurrentSeason(true);
@@ -55,6 +93,10 @@ public unsafe class WorkshopOCImport {
         if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Workshop.ImportRecommendationsFromClipboard, "Import Recommendations From Clipboard")))
             ImportRecsFromClipboard(false);
         ImGuiEx.HelpMarker(Localization.GetText(LocalizationKeys.Workshop.ClipboardImportHelp));
+
+        DrawNextWeekFavourPlanner();
+        if (_nextWeekPlan != null)
+            return;
 
         if (Recommendations.Empty)
             return;
@@ -133,6 +175,8 @@ public unsafe class WorkshopOCImport {
             Recommendations = RecalculateUnlockedRecipes(parsed, notify: !silent);
             _loadedSeason = 0;
             _loadedNextWeek = false;
+            _nextWeekPlan = null;
+            _nextWeekStatus = null;
         }
         catch (Exception ex) {
             ReportError($"Error: {ex.Message}", silent);
@@ -174,8 +218,122 @@ public unsafe class WorkshopOCImport {
                 nextWeek ? 0 : agent->Data->CycleInProgress + 1, nextWeek ? 0 : agent->Data->HourSinceCycleStart);
         _loadedSeason = season;
         _loadedNextWeek = nextWeek;
+        _nextWeekPlan = null;
+        _nextWeekStatus = null;
         Service.Log.Info($"Loaded workshop season {season} (favour mode {_config.FavourMode})");
     }
+
+    private void DrawNextWeekFavourPlanner() {
+        if (ImGui.Button(Localization.GetLabel(LocalizationKeys.NextWeek.Plan))) {
+            _nextWeekPlan = null;
+            _nextWeekStatus = Localization.GetText(LocalizationKeys.NextWeek.Reading);
+            StartNextWeekOperation(PlanNextWeekFavours());
+        }
+        ImGuiEx.HelpMarker(Localization.GetText(LocalizationKeys.NextWeek.PlanHelp));
+        if (_nextWeekStatus != null)
+            ImGui.TextWrapped(_nextWeekStatus);
+        if (_nextWeekPlan is not { } plan)
+            return;
+
+        for (var i = 0; i < plan.FavourIds.Length; ++i) {
+            var target = FavourIntegration.FavourTargets[i];
+            var projected = plan.Projected[i];
+            var text = Localization.FormatText(LocalizationKeys.NextWeek.Projection, CraftName(plan.FavourIds[i]), projected, target);
+            if (projected < target)
+                text += Localization.FormatText(LocalizationKeys.NextWeek.Shortfall, target - projected);
+            ImGui.TextUnformatted(text);
+        }
+        ImGui.TextWrapped(Localization.GetText(LocalizationKeys.NextWeek.ApplyHelp));
+
+        using (ImRaii.Disabled(!plan.Complete || _nextWeekPlanWeek != WorkshopUtils.CurrentWeek().index)) {
+            if (ImGui.Button(Localization.GetLabel(LocalizationKeys.NextWeek.Apply))) {
+                _nextWeekStatus = Localization.GetText(LocalizationKeys.NextWeek.Checking);
+                StartNextWeekOperation(ApplyNextWeekPlan(plan), applying: true);
+            }
+        }
+        ImGui.SameLine();
+        if (ImGui.Button(Localization.GetLabel(LocalizationKeys.NextWeek.ClosePreview))) {
+            _nextWeekPlan = null;
+            _nextWeekStatus = null;
+            return;
+        }
+        DrawNextWeekChanges(plan);
+    }
+
+    private void StartNextWeekOperation(IEnumerable<bool> operation, bool applying = false) {
+        _applyingNextWeekPlan = applying;
+        _nextWeekOperationDeadline = Environment.TickCount64 + 20_000;
+        _nextWeekOperation = operation.GetEnumerator();
+    }
+
+    private IEnumerable<bool> PlanNextWeekFavours() {
+        if (WorkshopUtils.GetMaxWorkshops() != 4)
+            throw new InvalidOperationException(Localization.GetText(LocalizationKeys.NextWeek.FourRequired));
+
+        var week = WorkshopUtils.CurrentWeek().index;
+        var imported = _loadedSeason == 0 && !Recommendations.Empty;
+        var source = imported ? Recommendations : RecalculateUnlockedRecipes(_seasonDB.BuildRecs(_seasonDB.CurrentSeason(true)), true);
+        _favourReader.RequestFavoursIfNeeded();
+        while (!_favourReader.IsReady())
+            yield return false;
+        if (WorkshopUtils.CurrentWeek().index != week)
+            throw new InvalidOperationException(Localization.GetText(LocalizationKeys.NextWeek.WeekChanged));
+
+        // Credit the schedule that will actually be applied, rather than the game's existing
+        // scheduled totals, which could count a different plan or count matching entries twice.
+        var favours = _favourReader.ReadFavourState(nextWeek: true, includeScheduled: false);
+        var rank = WorkshopUtils.GetIslandRank();
+        var rows = _craftSheet.Where(r => r.RowId != 0 && r.CraftingTime is 4 or 6 or 8 && r.LevelReq <= rank).ToDictionary(r => r.RowId);
+        for (var i = 0; i < favours.CraftObjectIds.Length; ++i) {
+            if (!rows.TryGetValue(favours.CraftObjectIds[i], out var row) || row.CraftingTime != 4 + 2 * i)
+                throw new InvalidOperationException(Localization.GetText(LocalizationKeys.NextWeek.InvalidRequests));
+        }
+        var crafts = rows.ToDictionary(r => r.Key,
+            r => new NextWeekFavourPlanner.Craft(r.Key, r.Value.CraftingTime, r.Value.Value * favours.Popularity.Multiplier(r.Key)));
+        var planner = new NextWeekFavourPlanner(crafts, (a, b) => WorkshopSolver.IsLinked(rows[a], rows[b]), favours.CraftObjectIds);
+        _nextWeekPlan = planner.Build(source, favours.CompletedCounts, reserveFourth: imported);
+        _nextWeekPlanWeek = week;
+        _nextWeekStatus = imported
+            ? Localization.GetText(LocalizationKeys.NextWeek.ClipboardSource)
+            : Localization.GetText(LocalizationKeys.NextWeek.ArchiveSource);
+    }
+
+    private IEnumerable<bool> ApplyNextWeekPlan(NextWeekFavourPlanner.Plan plan) {
+        if (_nextWeekPlanWeek != WorkshopUtils.CurrentWeek().index
+            || !_favourReader.ReadFavourState(nextWeek: true, includeScheduled: false).CraftObjectIds.SequenceEqual(plan.FavourIds))
+            throw new InvalidOperationException(Localization.GetText(LocalizationKeys.NextWeek.RequestsChanged));
+        foreach (var step in NextWeekScheduleApplier.Apply(plan.Schedule, id => _craftSheet.GetRow(id).CraftingTime,
+            cycle => _nextWeekStatus = Localization.FormatText(LocalizationKeys.NextWeek.CheckingCycle, cycle)))
+            yield return step;
+        _nextWeekStatus = Localization.GetText(LocalizationKeys.NextWeek.Submitted);
+    }
+
+    private void DrawNextWeekChanges(NextWeekFavourPlanner.Plan plan) {
+        using var details = ImRaii.Child("NextWeekFavourDetails");
+        foreach (var ((cycle, day), (_, originalDay)) in plan.Schedule.Enumerate().Zip(plan.Original.Enumerate())) {
+            for (var workshop = 2; workshop < 4; ++workshop) {
+                var original = originalDay.Workshops[workshop].Slots;
+                var proposed = day.Workshops[workshop].Slots;
+                if (workshop == 2 && original.SequenceEqual(proposed))
+                    continue;
+
+                ImGui.Separator();
+                ImGui.TextUnformatted(Localization.FormatText(LocalizationKeys.NextWeek.CycleWorkshop, cycle, workshop + 1));
+                foreach (var slot in original.Except(proposed))
+                    DrawChange(slot, Localization.GetText(LocalizationKeys.NextWeek.Remove));
+                foreach (var slot in proposed)
+                    DrawChange(slot, original.Contains(slot) ? Localization.GetText(LocalizationKeys.NextWeek.Keep) : Localization.GetText(LocalizationKeys.NextWeek.Add));
+            }
+        }
+    }
+
+    private void DrawChange(WorkshopSolver.SlotRec slot, string change) {
+        var duration = _craftSheet.GetRow(slot.CraftObjectId).CraftingTime;
+        ImGui.TextUnformatted(Localization.FormatText(LocalizationKeys.NextWeek.SlotChange,
+            change, slot.Slot, CraftName(slot.CraftObjectId), duration));
+    }
+
+    private string CraftName(uint id) => _craftSheet.GetRow(id).Item.Value.Name.ToString();
 
     private void DrawCycleRecommendations() {
         var tableFlags = ImGuiTableFlags.RowBg | ImGuiTableFlags.NoKeepColumnsVisible;
