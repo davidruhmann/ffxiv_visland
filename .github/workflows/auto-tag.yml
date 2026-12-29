@@ -1,4 +1,4 @@
-name: Auto-tag on version bump
+name: Tag and release master
 
 on:
   workflow_dispatch:
@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   tag:
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     steps:
       - name: Check out source and tags

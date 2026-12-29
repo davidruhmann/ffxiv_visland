@@ -14,6 +14,7 @@ if ($assemblyVersion -cne $expectedVersion) {
     throw "Built assembly version $assemblyVersion does not match $tag."
 }
 
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [System.IO.Compression.ZipFile]::OpenRead($packagePath)
 try {
     $manifestEntry = $archive.GetEntry('visland.json')
@@ -28,8 +29,8 @@ try {
     $dependencyStream = $ecommonsEntry.Open()
     $builtDependencyStream = [System.IO.File]::OpenRead((Join-Path $outputDirectory 'ECommons.dll'))
     try {
-        $dependencyHash = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($dependencyStream))
-        $builtDependencyHash = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($builtDependencyStream))
+        $dependencyHash = (Get-FileHash -InputStream $dependencyStream -Algorithm SHA256).Hash
+        $builtDependencyHash = (Get-FileHash -InputStream $builtDependencyStream -Algorithm SHA256).Hash
         if ($dependencyHash -cne $builtDependencyHash) {
             throw 'Release archive contains an outdated ECommons dependency.'
         }
@@ -46,8 +47,8 @@ try {
         $packagedDependency = $entry.Open()
         $builtDependency = [System.IO.File]::OpenRead((Join-Path $outputDirectory $dependencyName))
         try {
-            $packagedHash = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($packagedDependency))
-            $builtHash = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($builtDependency))
+            $packagedHash = (Get-FileHash -InputStream $packagedDependency -Algorithm SHA256).Hash
+            $builtHash = (Get-FileHash -InputStream $builtDependency -Algorithm SHA256).Hash
             if ($packagedHash -cne $builtHash) {
                 throw "Release archive contains an outdated $dependencyName."
             }
@@ -80,8 +81,8 @@ try {
     $packageStream = $assemblyEntry.Open()
     $assemblyStream = [System.IO.File]::OpenRead($assemblyPath)
     try {
-        $packageHash = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($packageStream))
-        $assemblyHash = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($assemblyStream))
+        $packageHash = (Get-FileHash -InputStream $packageStream -Algorithm SHA256).Hash
+        $assemblyHash = (Get-FileHash -InputStream $assemblyStream -Algorithm SHA256).Hash
         if ($packageHash -cne $assemblyHash) {
             throw 'Release archive contains an outdated assembly.'
         }
