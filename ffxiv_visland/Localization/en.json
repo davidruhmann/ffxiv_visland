@@ -273,5 +273,10 @@
   "NextWeek.Remove": "Remove",
   "NextWeek.Keep": "Keep",
   "NextWeek.Add": "Add",
-  "NextWeek.SlotChange": "{0}: +{1:00}h {2} ({3}h)"
+  "NextWeek.SlotChange": "{0}: +{1:00}h {2} ({3}h)",
+  "Clipboard.UnexpectedStart": "Unexpected start of 1st workshop recs",
+  "Clipboard.UnknownItem": "Could not match item: {0}",
+  "Clipboard.CycleTooLong": "Schedule for cycle {0} exceeds 24 hours",
+  "Clipboard.EmptyCycle": "No craft entries found for cycle {0}",
+  "Clipboard.NoCycles": "No valid cycle lines were found in the clipboard"
 }

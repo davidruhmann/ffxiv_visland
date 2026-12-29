@@ -4,11 +4,31 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
+using visland.Helpers;
 
 namespace visland.Workshop;
 
-internal unsafe class ClipboardParser(ExcelSheet<MJICraftworksObject> craftSheet, List<string> botNames) {
+internal unsafe class ClipboardParser {
+    private readonly ExcelSheet<MJICraftworksObject> _craftSheet;
+    private readonly List<string> _displayNames;
+    private readonly List<string> _botNames;
+    private readonly List<List<string>> _searchAliases;
+
+    public ClipboardParser(ExcelSheet<MJICraftworksObject> craftSheet, List<string> botNames) {
+        _craftSheet = craftSheet;
+        _botNames = botNames;
+        _displayNames = [.. craftSheet.Select(r => r.Item.Value.Name.ToString())];
+        _searchAliases = [.. craftSheet.Select(BuildSearchAliases)];
+    }
+
     public WorkshopSolver.Recs ParseRecs(string str, int cycleInProgress) {
+        if (LooksLikeChineseDocFormat(str))
+            return ParseChineseDocRecs(str);
+
+        return ParseOcRecs(str, cycleInProgress);
+    }
+
+    private WorkshopSolver.Recs ParseOcRecs(string str, int cycleInProgress) {
         var result = new WorkshopSolver.Recs();
 
         var curRec = new WorkshopSolver.DayRec();
@@ -23,7 +43,7 @@ internal unsafe class ClipboardParser(ExcelSheet<MJICraftworksObject> craftSheet
             }
             else if (l is "First 3 Workshops" or "All Workshops") {
                 if (!curRec.Empty)
-                    throw new Exception("Unexpected start of 1st workshop recs");
+                    throw new Exception(Localization.GetText(LocalizationKeys.Clipboard.UnexpectedStart));
             }
             else if (l == "4th Workshop") {
                 nextSlot = 24;
@@ -40,6 +60,52 @@ internal unsafe class ClipboardParser(ExcelSheet<MJICraftworksObject> craftSheet
                 Service.Log.Verbose($"Failed to parse {l}");
         }
         result.Add(curCycle > 0 ? curCycle : (cycleInProgress + 1) % 7 + 1, curRec);
+
+        return result;
+    }
+
+    private WorkshopSolver.Recs ParseChineseDocRecs(string str) {
+        var result = new WorkshopSolver.Recs();
+        var anyCycle = false;
+
+        foreach (var rawLine in str.Split('\n', '\r')) {
+            var line = rawLine.Trim();
+            if (line.Length == 0)
+                continue;
+
+            if (!TryParseChineseCycleLine(line, out var cycle, out var payload)) {
+                Service.Log.Verbose($"Failed to parse CN line {line}");
+                continue;
+            }
+
+            anyCycle = true;
+            if (IsChineseRestDay(payload)) {
+                result.Add(cycle, new());
+                continue;
+            }
+
+            var dayRec = new WorkshopSolver.DayRec();
+            var workshopRec = new WorkshopSolver.WorkshopRec();
+            dayRec.Workshops.Add(workshopRec);
+
+            var nextSlot = 0;
+            foreach (var token in SplitChineseScheduleItems(payload)) {
+                var item = TryParseItem(token) ?? throw new Exception(Localization.FormatText(LocalizationKeys.Clipboard.UnknownItem, token));
+                if (nextSlot + item.CraftingTime > 24)
+                    throw new Exception(Localization.FormatText(LocalizationKeys.Clipboard.CycleTooLong, cycle));
+
+                workshopRec.Add(nextSlot, item.RowId);
+                nextSlot += item.CraftingTime;
+            }
+
+            if (workshopRec.Slots.Count == 0)
+                throw new Exception(Localization.FormatText(LocalizationKeys.Clipboard.EmptyCycle, cycle));
+
+            result.Add(cycle, dayRec);
+        }
+
+        if (!anyCycle)
+            throw new Exception(Localization.GetText(LocalizationKeys.Clipboard.NoCycles));
 
         return result;
     }
@@ -68,30 +134,97 @@ internal unsafe class ClipboardParser(ExcelSheet<MJICraftworksObject> craftSheet
     }
 
     private static bool TryParseCycleStart(string str, out int cycle) {
-        if (str.StartsWith("Cycle "))
+        if (str.Length > 6 && str.StartsWith("Cycle "))
             return int.TryParse(str.AsSpan(6, 1), out cycle);
-        if (str.StartsWith("Season ") && str.IndexOf(", Cycle ") is var cycleStart && cycleStart > 0)
+        if (str.StartsWith("Season ") && str.IndexOf(", Cycle ") is var cycleStart && cycleStart > 0 && cycleStart + 8 < str.Length)
             return int.TryParse(str.AsSpan(cycleStart + 8, 1), out cycle);
         cycle = 0;
         return false;
     }
 
     private MJICraftworksObject? TryParseItem(string line) {
-        var matchingRows = botNames.Select((n, i) => (n, i)).Where(t => !string.IsNullOrEmpty(t.n) && IsMatch(line, t.n)).ToList();
+        var matchingRows = _searchAliases
+            .Select((aliases, i) => (aliases, i))
+            .Where(t => t.aliases.Any(a => !string.IsNullOrEmpty(a) && IsMatch(line, a)))
+            .ToList();
         if (matchingRows.Count > 1) {
-            matchingRows = [.. matchingRows.OrderByDescending(t => MatchingScore(t.n, line))];
-            Service.Log.Info($"Row '{line}' matches {matchingRows.Count} items: {string.Join(", ", matchingRows.Select(r => r.n))}\n" +
+            matchingRows = [.. matchingRows.OrderByDescending(t => MatchingScore(t.aliases, line))];
+            Service.Log.Info($"Row '{line}' matches {matchingRows.Count} items: {string.Join(", ", matchingRows.Select(r => _displayNames[r.i]))}\n" +
                 "First one is most likely the correct match. Please report if this is wrong.");
         }
-        return matchingRows.Count > 0 ? craftSheet.GetRow((uint)matchingRows.First().i) : null;
+        return matchingRows.Count > 0 ? _craftSheet.GetRow((uint)matchingRows.First().i) : null;
     }
 
-    private static bool IsMatch(string x, string y) => Regex.IsMatch(x, $@"\b{Regex.Escape(y)}\b");
+    private static bool IsMatch(string line, string alias) {
+        if (ContainsNonAscii(alias))
+            return line.Contains(alias, StringComparison.OrdinalIgnoreCase);
 
-    private static int MatchingScore(string item, string line) {
-        var score = 0;
-        if (line.Contains(item))
-            score += item.Length;
-        return score;
+        return Regex.IsMatch(line, $@"\b{Regex.Escape(alias)}\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
+    private static int MatchingScore(IEnumerable<string> aliases, string line)
+        => aliases.Where(a => line.Contains(a, StringComparison.OrdinalIgnoreCase)).Select(a => a.Length).DefaultIfEmpty(0).Max();
+
+    private static bool ContainsNonAscii(string text) => text.Any(c => c > 127);
+
+    private List<string> BuildSearchAliases(MJICraftworksObject row) {
+        var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var localizedName = row.Item.Value.Name.ToString();
+
+        AddAliasVariants(aliases, localizedName);
+        AddAliasVariants(aliases, OSCHandler.OfficialNameToBotName(localizedName));
+        AddAliasVariants(aliases, _botNames[(int)row.RowId]);
+
+        return [.. aliases.OrderByDescending(a => a.Length)];
+    }
+
+    private static void AddAliasVariants(HashSet<string> aliases, string name) {
+        foreach (var alias in ExpandAliases(name)) {
+            var trimmed = alias.Trim();
+            if (trimmed.Length > 0)
+                aliases.Add(trimmed);
+        }
+    }
+
+    private static IEnumerable<string> ExpandAliases(string name) {
+        if (string.IsNullOrWhiteSpace(name))
+            yield break;
+
+        yield return name;
+
+        foreach (var prefix in new[] { "Isleworks ", "Islefish ", "Island ", "开拓工房", "海岛", "无人岛" }) {
+            if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                yield return name[prefix.Length..];
+        }
+
+        if (name.StartsWith("无人岛", StringComparison.Ordinal))
+            yield return $"无人{name["无人岛".Length..]}";
+    }
+
+    private static bool LooksLikeChineseDocFormat(string text)
+        => text.Split('\n', '\r').Any(line => TryParseChineseCycleLine(line.Trim(), out _, out _));
+
+    private static bool TryParseChineseCycleLine(string line, out int cycle, out string payload) {
+        var match = Regex.Match(line, @"^[Dd](?<cycle>[1-7])\s*[:：]\s*(?<payload>.+)$");
+        if (match.Success) {
+            cycle = int.Parse(match.Groups["cycle"].Value);
+            payload = match.Groups["payload"].Value.Trim();
+            return true;
+        }
+
+        cycle = 0;
+        payload = string.Empty;
+        return false;
+    }
+
+    private static bool IsChineseRestDay(string payload)
+        => payload is "休息" or "休息日";
+
+    private static IEnumerable<string> SplitChineseScheduleItems(string payload) {
+        payload = Regex.Replace(payload.Trim(), @"^\d+\s*[xX×＊*]\s*", string.Empty);
+        return payload
+            .Split(['、', '，', ',', '；', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(item => item.Trim())
+            .Where(item => item.Length > 0);
     }
 }

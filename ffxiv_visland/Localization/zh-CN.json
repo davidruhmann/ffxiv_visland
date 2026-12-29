@@ -273,5 +273,10 @@
   "NextWeek.Remove": "移出",
   "NextWeek.Keep": "保留",
   "NextWeek.Add": "新增",
-  "NextWeek.SlotChange": "{0} · 周期开始后 {1:00} 小时 · {2}（{3} 小时）"
+  "NextWeek.SlotChange": "{0} · 周期开始后 {1:00} 小时 · {2}（{3} 小时）",
+  "Clipboard.UnexpectedStart": "第一个工坊推荐排班的起始位置异常",
+  "Clipboard.UnknownItem": "无法识别道具：{0}",
+  "Clipboard.CycleTooLong": "周期 {0} 的排班超过了 24 小时",
+  "Clipboard.EmptyCycle": "周期 {0} 未找到任何工坊条目",
+  "Clipboard.NoCycles": "剪贴板里没有识别到有效的周期行"
 }

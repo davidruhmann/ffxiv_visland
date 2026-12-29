@@ -303,4 +303,12 @@ public static class LocalizationKeys {
         public const string Add = "NextWeek.Add";
         public const string SlotChange = "NextWeek.SlotChange";
     }
+
+    public static class Clipboard {
+        public const string UnexpectedStart = "Clipboard.UnexpectedStart";
+        public const string UnknownItem = "Clipboard.UnknownItem";
+        public const string CycleTooLong = "Clipboard.CycleTooLong";
+        public const string EmptyCycle = "Clipboard.EmptyCycle";
+        public const string NoCycles = "Clipboard.NoCycles";
+    }
 }
