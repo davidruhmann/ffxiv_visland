@@ -28,6 +28,8 @@ This changelog tracks changes in [the davidruhmann fork](https://github.com/davi
 
 #### Maintenance
 
+- Moved local, CI, and release builds to the .NET 11 SDK. Updated `croizat.clib` to 1.0.126 and `DotNet.ReproducibleBuilds` to 2.0.5. (`99782d1`)
+
 - Removed the ECommons submodule and runtime dependency. Workshop actions now wait for favour data in the workshop update loop, with a 20-second timeout and cancellation when the agenda closes.
 - Updated plugin tags, repository metadata and download links for this fork. Local log files are ignored.
 - Added Release builds and package verification for Dalamud API 15. Tag creation runs manually from `master`. Pushing a version tag also triggers the release workflow.
