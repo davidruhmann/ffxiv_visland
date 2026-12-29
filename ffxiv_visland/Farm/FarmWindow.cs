@@ -1,4 +1,5 @@
-﻿using Dalamud.Interface.Utility.Raii;
+using ECommons.ImGuiMethods;
+using Dalamud.Interface.Utility.Raii;
 using FFXIVClientStructs.FFXIV.Client.Game.MJI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using Dalamud.Bindings.ImGui;
@@ -11,7 +12,7 @@ public unsafe class FarmWindow : UIAttachedWindow {
     private readonly FarmConfig _config;
     private readonly FarmDebug _debug = new();
 
-    public FarmWindow() : base("Farm Automation", "MJIFarmManagement", new(400, 600)) {
+    public FarmWindow() : base(Localization.GetLabel(LocalizationKeys.Windows.FarmTitle, "Farm Automation"), "MJIFarmManagement", new(400, 600)) {
         _config = Service.Config.Get<FarmConfig>();
     }
 
@@ -25,26 +26,27 @@ public unsafe class FarmWindow : UIAttachedWindow {
     }
 
     public override void Draw() {
+        WindowName = Localization.GetLabel(LocalizationKeys.Windows.FarmTitle, "Farm Automation");
         using var tabs = ImRaii.TabBar("Tabs");
         if (tabs) {
-            using (var tab = ImRaii.TabItem("Main"))
+            using (var tab = ImRaii.TabItem(Localization.GetLabel(LocalizationKeys.Common.Main, "Main")))
                 if (tab)
                     DrawMain();
-            using (var tab = ImRaii.TabItem("Debug"))
+            using (var tab = ImRaii.TabItem(Localization.GetLabel(LocalizationKeys.Common.Debug, "Debug")))
                 if (tab)
                     _debug.Draw();
         }
     }
 
     private void DrawMain() {
-        if (UICombo.Enum("Auto Collect", ref _config.Collect))
+        if (UICombo.Enum(Localization.GetLabel(LocalizationKeys.Common.AutoCollect, "Auto Collect"), ref _config.Collect))
             _config.NotifyModified();
         ImGui.Separator();
 
         var mji = MJIManager.Instance();
         var agent = AgentMJIFarmManagement.Instance();
         if (mji == null || mji->FarmState == null || mji->IslandState.Farm.EligibleForCare == 0 || agent == null) {
-            ImGui.TextUnformatted("Mammets not available!");
+            ImGui.TextUnformatted(Localization.GetText(LocalizationKeys.Common.MammetsNotAvailable));
             return;
         }
 
@@ -58,12 +60,12 @@ public unsafe class FarmWindow : UIAttachedWindow {
         if (res != CollectResult.NothingToCollect) {
             // if there's uncollected stuff - propose to collect everything
             using (ImRaii.Disabled(res == CollectResult.EverythingCapped)) {
-                if (ImGui.Button("Collect all"))
+                if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.CollectAll, "Collect all")))
                     CollectAll();
                 if (res != CollectResult.CanCollectSafely) {
                     ImGui.SameLine();
                     using (ImRaii.PushColor(ImGuiCol.Text, 0xff0000ff))
-                        ImGui.TextV(res == CollectResult.EverythingCapped ? "Inventory is full!" : "Warning: some resources will overcap!");
+                        ImGuiEx.TextV(res == CollectResult.EverythingCapped ? Localization.GetText(LocalizationKeys.Common.InventoryFull) : Localization.GetText(LocalizationKeys.Common.OvercapWarning));
                 }
             }
         }
@@ -77,11 +79,11 @@ public unsafe class FarmWindow : UIAttachedWindow {
             }
 
             using (ImRaii.Disabled(!canDismiss))
-                if (ImGui.Button("Dismiss all"))
+                if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.DismissAll, "Dismiss all")))
                     DismissAll();
             ImGui.SameLine();
             using (ImRaii.Disabled(!canEntrust))
-                if (ImGui.Button("Entrust all"))
+                if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.EntrustAll, "Entrust all")))
                     EntrustAll();
         }
     }
@@ -89,8 +91,8 @@ public unsafe class FarmWindow : UIAttachedWindow {
     private void DrawPlotOperations() {
         using var table = ImRaii.Table("table", 2);
         if (table) {
-            ImGui.TableSetupColumn("Slot");
-            ImGui.TableSetupColumn("Operations");
+            ImGui.TableSetupColumn(Localization.GetLabel(LocalizationKeys.Common.Slot, "Slot"));
+            ImGui.TableSetupColumn(Localization.GetLabel(LocalizationKeys.Common.Operations, "Operations"));
             ImGui.TableHeadersRow();
 
             var agent = AgentMJIFarmManagement.Instance();
@@ -104,25 +106,25 @@ public unsafe class FarmWindow : UIAttachedWindow {
 
                 ImGui.TableNextColumn();
                 using (ImRaii.PushColor(ImGuiCol.Text, full ? 0xff0000ff : 0xff00ffff, overcap))
-                    ImGui.TextV($"{slot.YieldName}: {inventory} + {slot.YieldAvailable} / 999");
+                    ImGuiEx.TextV($"{slot.YieldName}: {inventory} + {slot.YieldAvailable} / 999");
 
                 ImGui.TableNextColumn();
                 if (slot.YieldAvailable > 0) {
                     using (ImRaii.Disabled(full)) {
-                        if (ImGui.Button($"Collect##{i}"))
+                        if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.Collect, "Collect") + $"_{i}"))
                             CollectOne(i, false);
                         ImGui.SameLine();
-                        if (ImGui.Button($"Collect & dismiss##{i}"))
+                        if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.CollectDismiss, "Collect & dismiss") + $"_{i}"))
                             CollectOne(i, true);
                     }
                 }
                 else if (slot.UnderCare) {
-                    if (ImGui.Button($"Dismiss##{i}"))
+                    if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.Dismiss, "Dismiss") + $"_{i}"))
                         DismissOne(i);
                 }
                 else if (slot.SeedItemId != 0) {
                     if (slot.WasUnderCare || Utils.NumCowries() >= 5) {
-                        if (ImGui.Button($"Entrust##{i}"))
+                        if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.Entrust, "Entrust") + $"_{i}"))
                             EntrustOne(i, slot.SeedItemId);
                     }
                     // else: not enough cowries

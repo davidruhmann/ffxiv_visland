@@ -1,11 +1,14 @@
-﻿using Dalamud.IoC;
+using Dalamud.IoC;
+using clib;
+using ECommons;
+using ECommons.Automation.NeoTaskManager;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using System;
-using System.Linq;
 using visland.Gathering;
 using visland.Helpers;
 using visland.IPC;
+using visland.Pasture.RareAnimals;
 
 namespace visland;
 
@@ -20,6 +23,7 @@ public class Service {
     [PluginService] public static IGameInteropProvider Hook { get; private set; } = null!;
     [PluginService] public static ICondition Condition { get; private set; } = null!;
     [PluginService] public static IGameGui GameGui { get; private set; } = null!;
+    [PluginService] public static IToastGui ToastGui { get; private set; } = null!;
     [PluginService] public static IChatGui ChatGui { get; private set; } = null!;
     [PluginService] public static ITextureProvider TextureProvider { get; private set; } = null!;
     [PluginService] public static IGameConfig GameConfig { get; private set; } = null!;
@@ -30,64 +34,80 @@ public class Service {
     [PluginService] public static IPlayerState PlayerState { get; private set; } = null!;
 
     public static Configuration Config { get; private set; } = null!;
-    public static Retainers Retainers { get; private set; } = null!;
     public static TaskManager TaskManager { get; private set; } = null!;
     public static NavmeshIPC Navmesh { get; private set; } = null!;
-    public static AutoRetainerIPC AutoRetainer { get; private set; } = null!;
     public static VislandIPC Visland { get; private set; } = null!;
     public static GatherRouteExec RouteExec { get; private set; } = null!;
+    internal static RareAnimalCapture RareAnimalCapture { get; private set; } = null!;
 
-    public static void Init(IDalamudPluginInterface pi) {
+    private static bool _ecommonsInitialized;
+    private static bool _clibInitialized;
+
+    public static void Init(IDalamudPluginInterface pi, IDalamudPlugin plugin) {
+        pi.Create<Service>();
+        ECommonsMain.ReducedLogging = true;
+        var minimumLogLevel = Log.MinimumLogLevel;
         try {
-            pi.Create<Service>();
+            ECommonsMain.Init(pi, plugin);
+            _ecommonsInitialized = true;
+        }
+        finally {
+            Log.MinimumLogLevel = minimumLogLevel;
+        }
+        try {
+            // Movement tasks run individually; the global clib automation scheduler is unnecessary.
+            CLibMain.Init(pi, plugin);
+            _clibInitialized = true;
             Config = new();
             Config.Initialize(pi.ConfigFile);
-            TaskManager = new TaskManager { AbortOnTimeout = true, TimeLimitMS = 20000 };
+            TaskManager = new TaskManager(new TaskManagerConfiguration {
+                AbortOnTimeout = true,
+                AbortOnError = true,
+                TimeLimitMS = 20000,
+                ShowDebug = false,
+                OnTaskException = ReportTaskException,
+                OnTaskTimeout = ReportTaskTimeout,
+            });
             Navmesh = new NavmeshIPC();
-            AutoRetainer = new AutoRetainerIPC();
-            Retainers = new Retainers();
             RouteExec = new GatherRouteExec();
+            RareAnimalCapture = new();
             Visland = new VislandIPC();
         }
         catch (Exception ex) {
-            Log.Error(ex, $"Error initalising {nameof(Service)}");
+            Log.Error(ex, $"Error initialising {nameof(Service)}");
+            Dispose();
+            throw;
         }
     }
+
+    private static void ReportTaskException(TaskManagerTask task, Exception exception, ref bool continueTask, ref bool? abort)
+        => ChatGui.PrintError(exception.Message);
+
+    private static void ReportTaskTimeout(TaskManagerTask task, ref long remainingTime)
+        => ChatGui.PrintError(Localization.GetText(LocalizationKeys.Common.OperationTimedOut));
 
     public static void Dispose() {
-        RouteExec.Dispose();
-        TaskManager.Dispose();
-        Config.Dispose();
-    }
-}
-
-public class Retainers {
-    public ulong StartingCharacter;
-    public bool Finished => Service.AutoRetainer.GetMultiEnabled() && !Service.AutoRetainer.IsBusy() && Player.CID == StartingCharacter && !HasRetainersReady && !HasSubsReady;
-
-    public bool HasRetainersReady {
-        get {
-            foreach (var c in Service.AutoRetainer.GetRegisteredCIDs()) {
-                var data = Service.AutoRetainer.GetOfflineCharacterData(c);
-                if (data is not { Enabled: true }) continue;
-                if (data.RetainerData.Any(x => x.HasVenture && x.VentureEndsAt <= DateTime.Now.ToUnixTimestamp()))
-                    return true;
+        try {
+            RareAnimalCapture?.Dispose();
+            RouteExec?.Dispose();
+            Navmesh?.Dispose();
+            TaskManager?.Abort();
+            TaskManager?.Dispose();
+            Config?.Dispose();
+        }
+        finally {
+            try {
+                if (_clibInitialized) {
+                    _clibInitialized = false;
+                    CLibMain.Dispose();
+                }
             }
-            return false;
+            finally {
+                if (_ecommonsInitialized) {
+                    _ecommonsInitialized = false;
+                    ECommonsMain.Dispose();
+                }
+            }
         }
     }
-
-    public bool HasSubsReady {
-        get {
-            foreach (var c in Service.AutoRetainer.GetRegisteredCIDs()) {
-                var data = Service.AutoRetainer.GetOfflineCharacterData(c);
-                if (data is not { Enabled: true }) continue;
-                if (data.OfflineSubmarineData.Any(x => data.EnabledSubs.Contains(x.Name) && x.ReturnTime <= DateTime.Now.ToUnixTimestamp()))
-                    return true;
-            }
-            return false;
-        }
-    }
-
-    public ulong GetPreferredCharacter() => Service.AutoRetainer.GetRegisteredCIDs().FirstOrDefault(c => Service.AutoRetainer.GetOfflineCharacterData(c) is { Preferred: true });
 }

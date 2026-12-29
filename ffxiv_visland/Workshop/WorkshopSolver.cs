@@ -24,16 +24,22 @@ public class WorkshopSolver {
 
         public bool Empty => Workshops.Count == 0;
 
-        public IEnumerable<(int workshop, WorkshopRec rec)> Enumerate(int maxWorkshops) {
-            if (Workshops.Count == 0)
+        public IEnumerable<(int workshop, WorkshopRec rec)> Enumerate(int maxWorkshops, bool ignoreFourthWorkshop = false) {
+            maxWorkshops = Math.Clamp(maxWorkshops, 0, 4);
+            var count = Math.Min(Workshops.Count, maxWorkshops);
+            if (count == 0)
                 yield break;
             // first schedule is duplicated if we have less schedules than workshops to fill: numDuplicates + (Count-1) == maxWorkshops
-            var numDuplicates = 1 + Math.Max(0, maxWorkshops - Workshops.Count);
+            var numDuplicates = 1 + Math.Max(0, maxWorkshops - count);
             for (var i = 0; i < numDuplicates; ++i)
-                yield return (i, Workshops[0]);
+                if (!ignoreFourthWorkshop || i != 3)
+                    yield return (i, Workshops[0]);
             // remaining: schedule #1 maps to workshop #numDuplicates etc
-            for (var i = 1; i < Workshops.Count; ++i)
-                yield return (numDuplicates + i - 1, Workshops[i]);
+            for (var i = 1; i < count; ++i) {
+                var index = numDuplicates + i - 1;
+                if (!ignoreFourthWorkshop || index != 3)
+                    yield return (index, Workshops[i]);
+            }
         }
     }
 
@@ -67,6 +73,30 @@ public class WorkshopSolver {
                 yield return (c + 1, r);
                 m &= ~(1u << c);
             }
+        }
+
+        // Keep cycle/workshop positions; rebuild invalid or incomplete days using unlocked recipes.
+        internal Recs RebuildRecipes(IReadOnlyList<WorkshopSchedulePlanner.Recipe> recipes, out int rebuiltWorkshops) {
+            var available = recipes.ToDictionary(recipe => recipe.Id);
+            WorkshopRec? replacement = null;
+            rebuiltWorkshops = 0;
+            var result = new Recs();
+            foreach (var (cycle, day) in Enumerate()) {
+                var rebuiltDay = new DayRec();
+                foreach (var workshop in day.Workshops) {
+                    var source = workshop;
+                    if (!WorkshopSchedulePlanner.IsComplete(workshop, available)) {
+                        replacement ??= WorkshopSchedulePlanner.Solve(recipes);
+                        source = replacement;
+                        rebuiltWorkshops++;
+                    }
+                    var rebuiltWorkshop = new WorkshopRec();
+                    rebuiltWorkshop.Slots.AddRange(source.Slots);
+                    rebuiltDay.Workshops.Add(rebuiltWorkshop);
+                }
+                result.Add(cycle, rebuiltDay);
+            }
+            return result;
         }
 
         public void Clear() {
@@ -119,5 +149,5 @@ public class WorkshopSolver {
         return l1 == r1 || l1 == r2 || l2 != 0 && (l2 == r1 || l2 == r2);
     }
 
-    public static IEnumerable<MJICraftworksObject> Linked(MJICraftworksObject obj, int duration) => MJICraftworksObject.Get()!.Where(o => o.CraftingTime == duration && IsLinked(o, obj));
+    public static IEnumerable<MJICraftworksObject> Linked(MJICraftworksObject obj, int duration) => MJICraftworksObject.Get()!.Where(o => o.CraftingTime == duration && WorkshopUtils.IsRecipeUnlocked(o) && IsLinked(o, obj));
 }

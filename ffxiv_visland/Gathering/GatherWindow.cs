@@ -1,8 +1,8 @@
+using ECommons.ImGuiMethods;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Interface;
 using Dalamud.Interface.Colors;
-using Dalamud.Interface.Components;
 using Dalamud.Interface.Utility.Raii;
 using Dalamud.Interface.Windowing;
 using Lumina.Excel.Sheets;
@@ -14,46 +14,45 @@ using System.Linq;
 using System.Numerics;
 using visland.Helpers;
 using visland.IPC;
+using visland.Pasture.RareAnimals;
 using static visland.Gathering.GatherRouteDB;
 
 namespace visland.Gathering;
 
 public class GatherWindow : Window {
     private readonly UITree _tree = new();
+    private readonly RareAnimalPage _rareAnimals = new();
     private readonly List<System.Action> _postDraw = [];
 
     public GatherRouteDB RouteDB = null!;
     public GatherRouteExec Exec => Service.RouteExec;
-    public GatherDebug _debug = null!;
 
-    private int selectedRouteIndex = -1;
+    private Route? _selectedRoute;
+    private string? _createRouteGroup;
+    private string _newRouteGroupName = string.Empty;
     private static bool loop;
 
     private Vector4 greenColor = new Vector4(0x5C, 0xB8, 0x5C, 0xFF) / 0xFF;
     private Vector4 redColor = new Vector4(0xD9, 0x53, 0x4F, 0xFF) / 0xFF;
 
     private string searchString = string.Empty;
-    private readonly List<Route> _filteredRoutes = [];
-    private bool _searchChanged;
-    private readonly HashSet<string> _openGroups = [];
-    private HashSet<string> _preSearchOpenGroups = [];
-    private List<Route> VisibleRoutes => searchString.Length > 0 ? _filteredRoutes : RouteDB.Routes;
     private FontAwesomeIcon PlayIcon => Exec.CurrentRoute != null && !Exec.Paused ? FontAwesomeIcon.Pause : FontAwesomeIcon.Play;
-    private string PlayTooltip => Exec.CurrentRoute == null ? "Start Route" : Exec.Paused ? "Resume Route" : "Pause Route";
+    private string PlayTooltip => Exec.CurrentRoute == null ? Localization.GetText(LocalizationKeys.Gathering.StartRoute) : Exec.Paused ? Localization.GetText(LocalizationKeys.Gathering.ResumeRoute) : Localization.GetText(LocalizationKeys.Gathering.PauseRoute);
 
-    public GatherWindow() : base("Gathering Automation", ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse) {
+    public GatherWindow() : base(Localization.GetLabel(LocalizationKeys.Windows.GatheringTitle, "Gathering Automation"), ImGuiWindowFlags.NoScrollbar | ImGuiWindowFlags.NoScrollWithMouse) {
         Size = new Vector2(800, 800);
         SizeCondition = ImGuiCond.FirstUseEver;
         RouteDB = Service.Config.Get<GatherRouteDB>();
 
-        _debug = new(Exec);
     }
 
     public override void Draw() {
+        WindowName = Localization.GetLabel(LocalizationKeys.Windows.GatheringTitle, "Gathering Automation");
         using var tabs = ImRaii.TabBar("Tabs");
         if (tabs) {
-            using (var tab = ImRaii.TabItem("Routes"))
+            using (var tab = ImRaii.TabItem(Localization.GetLabel(LocalizationKeys.Gathering.Routes, "Routes")))
                 if (tab) {
+                    ImGui.TextWrapped(Localization.GetText(LocalizationKeys.Gathering.IslandOnlyHelp));
                     DrawExecution();
                     ImGui.Separator();
                     ImGui.Spacing();
@@ -70,128 +69,148 @@ public class GatherWindow : Window {
                         a();
                     _postDraw.Clear();
                 }
-            using (var tab = ImRaii.TabItem("Log"))
+            using (var tab = ImRaii.TabItem(Localization.GetLabel(LocalizationKeys.RareAnimals.Title)))
                 if (tab)
-                    ImGui.TextUnformatted("Plugin log is available via /xllog or Dalamud log window.");
-            using (var tab = ImRaii.TabItem("Debug"))
+                    _rareAnimals.Draw();
+            using (var tab = ImRaii.TabItem(Localization.GetLabel(LocalizationKeys.Common.Settings, "Settings")))
                 if (tab)
-                    _debug.Draw();
+                    DrawSettings();
         }
     }
 
     private void DrawExecution() {
-        ImGui.Text("Status: ");
+        ImGui.Text(Localization.GetText(LocalizationKeys.Gathering.Status));
         ImGui.SameLine();
 
         if (Exec.CurrentRoute != null)
-            Utils.FlashText($"{(Exec.Paused ? "PAUSED" : Exec.Waiting ? "WAITING" : "RUNNING")}", new Vector4(1.0f, 1.0f, 1.0f, 1.0f), Exec.Paused ? new Vector4(1.0f, 0.0f, 0.0f, 1.0f) : new Vector4(0.0f, 1.0f, 0.0f, 1.0f), 2);
+            Utils.FlashText($"{(Exec.Paused ? Localization.GetText(LocalizationKeys.Gathering.StatusPaused) : Exec.Waiting ? Localization.GetText(LocalizationKeys.Gathering.StatusWaiting) : Localization.GetText(LocalizationKeys.Gathering.StatusRunning))}", new Vector4(1.0f, 1.0f, 1.0f, 1.0f), Exec.Paused ? new Vector4(1.0f, 0.0f, 0.0f, 1.0f) : new Vector4(0.0f, 1.0f, 0.0f, 1.0f), 2);
         ImGui.SameLine();
 
         if (Exec.CurrentRoute == null || Exec.CurrentWaypoint >= Exec.CurrentRoute.Waypoints.Count) {
-            ImGui.Text("Route not running");
+            ImGui.Text(Localization.GetText(LocalizationKeys.Gathering.RouteNotRunning));
             return;
         }
 
         if (Exec.CurrentRoute != null) // Finish() call could've reset it
         {
             ImGui.SameLine();
-            ImGui.Text($"{Exec.CurrentRoute.Name}: Step #{Exec.CurrentWaypoint + 1} {Exec.CurrentRoute.Waypoints[Exec.CurrentWaypoint].Position}");
+            ImGui.Text(Localization.FormatText(LocalizationKeys.Gathering.RouteStepFormat, Exec.CurrentRoute.Name, Exec.CurrentWaypoint + 1, Exec.CurrentRoute.Waypoints[Exec.CurrentWaypoint].Position));
 
             if (Exec.Waiting) {
                 ImGui.SameLine();
-                ImGui.Text($"waiting {Exec.WaitUntil - Environment.TickCount64}ms");
+                ImGui.Text(Localization.FormatText(LocalizationKeys.Gathering.WaitMillisecondsFormat, Exec.WaitUntil - Environment.TickCount64));
             }
         }
 
         ImGui.SameLine();
-        ImGui.Text($"State: {Exec.CurrentState}");
+        ImGui.Text(Localization.FormatText(LocalizationKeys.Gathering.StateFormat, Exec.CurrentState));
     }
 
     private unsafe void DrawSidebar(Vector2 size) {
         using (ImRaii.Child("Sidebar", size, false)) {
-            if (ImGuiComponents.IconButton(FontAwesomeIcon.Plus)) {
-                RouteDB.Routes.Add(new() { Name = "Unnamed Route" });
-                RouteDB.NotifyModified();
+            if (ImGuiEx.IconButton(FontAwesomeIcon.Plus)) {
+                _createRouteGroup = GroupKey(_selectedRoute?.Group);
+                _newRouteGroupName = string.Empty;
+                ImGui.OpenPopup("CreateRoute");
             }
 
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Create a New Route");
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(Localization.GetText(LocalizationKeys.Gathering.CreateANewRoute));
+            var routeCreated = DrawCreateRoutePopup();
             ImGui.SameLine();
 
-            if (ImGuiComponents.IconButton(FontAwesomeIcon.FileImport))
+            if (ImGuiEx.IconButton(FontAwesomeIcon.FileImport))
                 TryImport(RouteDB);
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Import Route from Clipboard");
-
-            ImGui.SameLine();
-            if (ImGuiComponents.IconButton(FontAwesomeIcon.Cog))
-                ImGui.OpenPopup("Advanced Options");
-            DrawRouteSettingsPopup();
+                ImGui.SetTooltip(Localization.GetText(LocalizationKeys.Gathering.ImportRouteFromClipboard));
 
             ImGui.SameLine();
             RapidImport();
 
-            ImGui.TextV("Search: ");
+            ImGuiEx.TextV(Localization.GetText(LocalizationKeys.Gathering.Search));
             ImGui.SameLine();
             ImGui.SetNextItemWidth(-1);
-            var wasSearching = searchString.Length > 0;
-            if (ImGui.InputText("###RouteSearch", ref searchString, 500)) {
-                if (!wasSearching) // restored when the search is cleared
-                    _preSearchOpenGroups = [.. _openGroups];
-                _searchChanged = true;
-                RefreshFilteredRoutes();
-            }
-
+            ImGui.InputText("###RouteSearch", ref searchString, 500);
             ImGui.Separator();
 
             using (ImRaii.Child("routes")) {
                 var searching = searchString.Length > 0;
-                var matchCounts = VisibleRoutes.GroupBy(r => r.Group).ToDictionary(g => g.Key, g => g.Count());
-                if (!searching)
-                    _openGroups.Clear();
-
-                var groups = GetGroups(RouteDB, true);
+                // Search uses its own tree IDs so the normal expansion state survives filtering.
+                using var searchScope = ImRaii.PushId(searching ? "search" : "browse");
+                var groups = RouteDB.Routes.Select((route, index) => (route, index))
+                    .GroupBy(entry => GroupKey(entry.route.Group))
+                    .OrderBy(group => group.Key.Length == 0).ThenBy(group => group.Key);
                 foreach (var group in groups) {
-                    var matches = matchCounts.GetValueOrDefault(group);
-                    if (_searchChanged) // open groups with hits, or restore the pre-search layout
-                        ImGui.SetNextItemOpen(searching ? matches > 0 : _preSearchOpenGroups.Contains(group), ImGuiCond.Always);
-                    var groupLabel = searching ? $"{group} ({matches})" : group;
-                    var groupColor = searching && matches == 0 ? ImGui.GetColorU32(ImGuiCol.TextDisabled) : 0xffffffff;
-                    foreach (var _ in _tree.Node($"{groupLabel}###{groups.IndexOf(group)}", color: groupColor, contextMenu: () => ContextMenuGroup(group))) {
-                        if (!searching)
-                            _openGroups.Add(group);
-                        for (var i = 0; i < VisibleRoutes.Count; i++) {
-                            var route = VisibleRoutes[i];
-                            var routeGroup = string.IsNullOrEmpty(route.Group) ? "None" : route.Group;
-                            if (routeGroup == group) {
-                                var routeLabel = $"{route.Name} ({route.Waypoints.Count} steps)";
-                                if (searching) { // label drawn by hand so the match can be colored
-                                    var textPos = ImGui.GetCursorScreenPos();
-                                    if (ImGui.Selectable($"###{i}", i == selectedRouteIndex, ImGuiSelectableFlags.None, new Vector2(0, ImGui.GetTextLineHeight())))
-                                        selectedRouteIndex = i;
-                                    DrawHighlightedLabel(textPos, routeLabel, route.Name.Length);
-                                }
-                                else if (ImGui.Selectable($"{routeLabel}###{i}", i == selectedRouteIndex))
-                                    selectedRouteIndex = i;
-                                //if (ImRaii.ContextPopup($"{route.Name}{i}"))
-                                //{
-                                //    selectedRouteIndex = i;
-                                //    ContextMenuRoute(routeSource[i]);
-                                //}
+                    var name = GroupLabel(group.Key);
+                    var groupMatches = name.Contains(searchString, StringComparison.OrdinalIgnoreCase)
+                        || group.Key.Contains(searchString, StringComparison.OrdinalIgnoreCase);
+                    var routes = group.Where(entry => groupMatches
+                        || entry.route.Name.Contains(searchString, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if (routes.Length == 0) continue;
+                    if (searching || routeCreated && group.Key == _selectedRoute?.Group)
+                        ImGui.SetNextItemOpen(true, ImGuiCond.Always);
+
+                    using var groupScope = ImRaii.PushId(group.Key.Length == 0 ? "ungrouped" : "group:" + group.Key);
+                    var groupLabel = $"{name}###group";
+                    System.Action? rename = group.Key.Length == 0 ? null : () => ContextMenuGroup(group.Key);
+                    foreach (var _ in _tree.Node(groupLabel, contextMenu: rename)) {
+                        foreach (var (route, index) in routes) {
+                            using var routeScope = ImRaii.PushId(index);
+                            var label = $"{route.Name} ({route.Waypoints.Count} steps)";
+                            if (searching) {
+                                var position = ImGui.GetCursorScreenPos();
+                                if (ImGui.Selectable("###route", _selectedRoute == route, ImGuiSelectableFlags.None, new Vector2(0, ImGui.GetTextLineHeight())))
+                                    _selectedRoute = route;
+                                DrawHighlightedLabel(position, label, route.Name.Length);
+                            }
+                            else if (ImGui.Selectable($"{label}###route", _selectedRoute == route))
+                                _selectedRoute = route;
+
+                            if (ImGui.BeginPopupContextItem("route-group")) {
+                                ContextMenuRoute(route);
+                                ImGui.EndPopup();
                             }
                         }
                     }
                 }
-                _searchChanged = false;
             }
         }
     }
 
-    private void RefreshFilteredRoutes() {
-        _filteredRoutes.Clear();
-        if (searchString.Length == 0)
-            return;
+    private bool DrawCreateRoutePopup() {
+        using var popup = ImRaii.Popup("CreateRoute");
+        if (!popup) return false;
 
-        _filteredRoutes.AddRange(RouteDB.Routes.Where(route => route.Name.Contains(searchString, StringComparison.CurrentCultureIgnoreCase) || route.Group.Contains(searchString, StringComparison.CurrentCultureIgnoreCase)));
+        var newGroupLabel = Localization.GetText(LocalizationKeys.Gathering.CreateRouteNewGroup);
+        using (var combo = ImRaii.Combo(Localization.GetLabel(LocalizationKeys.Gathering.Group),
+            _createRouteGroup == null ? newGroupLabel : GroupLabel(_createRouteGroup))) {
+            if (combo) {
+                var groups = GetGroups(RouteDB, true);
+                for (var i = 0; i < groups.Count; ++i) {
+                    var group = groups[i];
+                    if (ImGui.Selectable($"{GroupLabel(group)}###existing-{i}", group == _createRouteGroup))
+                        _createRouteGroup = group;
+                }
+                if (ImGui.Selectable($"{newGroupLabel}###new", _createRouteGroup == null))
+                    _createRouteGroup = null;
+            }
+        }
+
+        if (_createRouteGroup == null)
+            ImGui.InputText(Localization.GetLabel(LocalizationKeys.Gathering.CreateRouteGroupName), ref _newRouteGroupName, 256);
+        var targetGroup = _createRouteGroup ?? GroupKey(_newRouteGroupName);
+        using (ImRaii.Disabled(_createRouteGroup == null && targetGroup.Length == 0)) {
+            if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Gathering.CreateANewRoute))) {
+                _selectedRoute = new() { Name = "Unnamed Route", Group = targetGroup };
+                RouteDB.Routes.Add(_selectedRoute);
+                RouteDB.NotifyModified();
+                searchString = string.Empty;
+                ImGui.CloseCurrentPopup();
+                return true;
+            }
+        }
+        ImGui.SameLine();
+        if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.Cancel))) ImGui.CloseCurrentPopup();
+        return false;
     }
 
     // only the first searchableLength chars get matched, so the "(x steps)" suffix never lights up
@@ -222,10 +241,10 @@ public class GatherWindow : Window {
 
     internal static bool RapidImportEnabled = false;
     private void RapidImport() {
-        if (ImGui.Checkbox("Enable Rapid Import", ref RapidImportEnabled))
+        if (ImGui.Checkbox(Localization.GetLabel(LocalizationKeys.Gathering.EnableRapidImport, "Enable Rapid Import"), ref RapidImportEnabled))
             ImGui.SetClipboardText("");
 
-        ImGuiComponents.HelpMarker("Import multiple presets with ease by simply copying them. Visland will read your clipboard and attempt to import whatever you copy. Your clipboard will be cleared upon enabling.");
+        ImGuiEx.HelpMarker(Localization.GetText(LocalizationKeys.Gathering.RapidImportHelp));
         if (RapidImportEnabled) {
             try {
                 var text = ImGui.GetClipboardText();
@@ -240,74 +259,78 @@ public class GatherWindow : Window {
         }
     }
 
-    private void DrawRouteSettingsPopup() {
-        using var popup = ImRaii.Popup("Advanced Options");
-        if (popup.Success) {
-            Utils.DrawSection("Global Route Editing Options", ImGuiColors.ParsedGold);
-            if (ImGui.SliderFloat("Default Waypoint Radius", ref RouteDB.DefaultWaypointRadius, 0, 100))
-                RouteDB.NotifyModified();
-            if (ImGui.SliderFloat("Default Interaction Radius", ref RouteDB.DefaultInteractionRadius, 0, 100))
-                RouteDB.NotifyModified();
+    private void DrawSettings() {
+        using var child = ImRaii.Child("GatherSettings");
+        if (!child) return;
 
-            Utils.DrawSection("Global Route Operation Options", ImGuiColors.ParsedGold);
+        Localization.DrawLanguageSelector();
+        ImGui.Separator();
 
-            if (ImGui.Checkbox("Auto Enable Island Sanctuary Gather Mode", ref RouteDB.GatherModeOnStart))
-                RouteDB.NotifyModified();
-            ImGuiComponents.HelpMarker("Enables \"Gather Mode\" when on your Island Sanctuary automatically when commencing a route.");
+        Utils.DrawSection(Localization.GetText(LocalizationKeys.Gathering.EditingOptionsHeading), ImGuiColors.ParsedGold);
+        if (ImGui.SliderFloat(Localization.GetLabel(LocalizationKeys.Gathering.DefaultWaypointRadius, "Default Waypoint Radius"), ref RouteDB.DefaultWaypointRadius, 0, 100))
+            RouteDB.NotifyModified();
+        if (ImGui.SliderFloat(Localization.GetLabel(LocalizationKeys.Gathering.DefaultInteractionRadius, "Default Interaction Radius"), ref RouteDB.DefaultInteractionRadius, 0, 100))
+            RouteDB.NotifyModified();
 
-            using (ImRaii.Disabled()) {
-                if (ImGui.Checkbox("Stop Route on Error", ref RouteDB.DisableOnErrors))
-                    RouteDB.NotifyModified();
-            }
-            ImGuiComponents.HelpMarker("Stops executing a route when you encounter a node you can't gather from due to full inventory.");
+        Utils.DrawSection(Localization.GetText(LocalizationKeys.Gathering.OperationOptionsHeading), ImGuiColors.ParsedGold);
 
-            if (ImGui.Checkbox("Teleport between zones", ref RouteDB.TeleportBetweenZones))
-                RouteDB.NotifyModified();
-
-            Utils.WorkInProgressIcon();
-            ImGui.SameLine();
-            if (ImGui.Checkbox("Auto Gather", ref RouteDB.AutoGather))
-                RouteDB.NotifyModified();
-            ImGuiComponents.HelpMarker($"Applies to non-island routes only. Will auto gather the item in the \"Item Target\" field and use the best actions available.");
-
-            Utils.DrawSection("Global Route Extras", ImGuiColors.ParsedGold);
-
-            if (ImGui.Checkbox("Extract materia during routes", ref RouteDB.ExtractMateria))
-                RouteDB.NotifyModified();
-            if (ImGui.Checkbox("Repair gear during routes", ref RouteDB.RepairGear))
-                RouteDB.NotifyModified();
-            if (ImGui.SliderFloat("Repair percentage threshold", ref RouteDB.RepairPercent, 0, 100))
-                RouteDB.NotifyModified();
-            if (ImGui.Checkbox("Purify collectables during routes", ref RouteDB.PurifyCollectables))
-                RouteDB.NotifyModified();
-            ImGuiComponents.HelpMarker($"Also known as {Addon.GetRow(2160)!.Value.Text}");
-            if (ImGui.Checkbox("Check AutoRetainer during routes", ref RouteDB.AutoRetainerIntegration))
-                RouteDB.NotifyModified();
-            ImGuiComponents.HelpMarker($"Will enable multi mode when you have any retainers or submarines returned across any enabled characters. Requires the current character to be set as the Preferred Character and the Teleport to FC config enabled in AutoRetainer.");
-            if (UICombo.ExcelSheetCombo("##Foods", out Item i, _ => $"[{RouteDB.GlobalFood}] {Item.GetRow((uint)RouteDB.GlobalFood)?.Name}", x => $"[{x.RowId}] {x.Name}", x => x.ItemUICategory.RowId == 46)) {
-                RouteDB.GlobalFood = (int)i.RowId;
-                RouteDB.NotifyModified();
-            }
-            if (RouteDB.GlobalFood != 0) {
-                ImGui.SameLine();
-                if (ImGui.IconButton(FontAwesomeIcon.Undo, "ClearGlobalFood")) {
-                    RouteDB.GlobalFood = 0;
+        ImGui.TextUnformatted(Localization.GetText(LocalizationKeys.Gathering.AutomaticMovementHeading));
+        var mountPreview = RouteDB.MountId == 0 ? Localization.GetText(LocalizationKeys.Gathering.MountRoulette)
+            : Mount.GetRow(RouteDB.MountId)?.Singular.ToString() ?? Localization.GetText(LocalizationKeys.Gathering.MountRoulette);
+        using (var mounts = ImRaii.Combo(Localization.GetLabel(LocalizationKeys.Gathering.Mount, "Mount"), mountPreview)) {
+            if (mounts) {
+                if (ImGui.Selectable(Localization.GetText(LocalizationKeys.Gathering.MountRoulette), RouteDB.MountId == 0)) {
+                    RouteDB.MountId = 0;
                     RouteDB.NotifyModified();
                 }
+                foreach (var mount in Mount.Get().Where(m => Player.IsMountUnlocked(m.RowId) && !string.IsNullOrEmpty(m.Singular.ToString()))) {
+                    if (ImGui.Selectable(mount.Singular.ToString() + $"##{mount.RowId}", RouteDB.MountId == mount.RowId)) {
+                        RouteDB.MountId = mount.RowId;
+                        RouteDB.NotifyModified();
+                    }
+                }
             }
-            ImGuiComponents.HelpMarker("Food set here will apply to all routes unless overwritten in the route itself.");
         }
+        if (ImGui.SliderFloat(Localization.GetLabel(LocalizationKeys.Gathering.MountDistance, "Mount distance (yalms)"), ref RouteDB.MountDistance, 5, 100)) {
+            RouteDB.MountDistance = Math.Clamp(RouteDB.MountDistance, 5, 100);
+            RouteDB.NotifyModified();
+        }
+        if (ImGui.Checkbox(Localization.GetLabel(LocalizationKeys.Gathering.AllowFlight, "Allow flight"), ref RouteDB.AllowFlight))
+            RouteDB.NotifyModified();
+        ImGuiEx.HelpMarker(Localization.GetText(LocalizationKeys.Gathering.AutomaticMovementHelp));
+
+        if (ImGui.Checkbox(Localization.GetLabel(LocalizationKeys.Gathering.GroundShortcuts, "Try short ground shortcuts"), ref RouteDB.GroundShortcuts))
+            RouteDB.NotifyModified();
+        ImGuiEx.HelpMarker(Localization.GetText(LocalizationKeys.Gathering.GroundShortcutsHelp));
+
+        if (ImGui.SliderInt(Localization.GetLabel(LocalizationKeys.Gathering.StuckTimeoutSeconds, "Stuck timeout (seconds)"), ref RouteDB.StuckTimeoutSeconds, 0, 300)) {
+            RouteDB.StuckTimeoutSeconds = Math.Clamp(RouteDB.StuckTimeoutSeconds, 0, 300);
+            RouteDB.NotifyModified();
+        }
+        ImGuiEx.HelpMarker(Localization.GetText(LocalizationKeys.Gathering.StuckDetectionHelp));
+
+        if (ImGui.SliderInt(Localization.GetLabel(LocalizationKeys.Gathering.NavigationRetryLimit, "Navigation retry limit"), ref RouteDB.StuckMaxRetries, 0, 20)) {
+            RouteDB.StuckMaxRetries = Math.Clamp(RouteDB.StuckMaxRetries, 0, 20);
+            RouteDB.NotifyModified();
+        }
+        ImGuiEx.HelpMarker(Localization.GetText(LocalizationKeys.Gathering.NavigationRetryHelp));
+
+        if (ImGui.Checkbox(Localization.GetLabel(LocalizationKeys.Gathering.AutoEnableIslandSanctuaryGatherMode, "Auto Enable Island Sanctuary Gather Mode"), ref RouteDB.GatherModeOnStart))
+            RouteDB.NotifyModified();
+        ImGuiEx.HelpMarker(Localization.GetText(LocalizationKeys.Gathering.GatherModeHelp));
+
+        if (ImGui.Checkbox(Localization.GetLabel(LocalizationKeys.Gathering.StopOnInventoryFull, "Stop when inventory is full"), ref RouteDB.StopOnInventoryFull))
+            RouteDB.NotifyModified();
+        ImGuiEx.HelpMarker(Localization.GetText(LocalizationKeys.Gathering.StopOnInventoryFullHelp));
+
     }
 
     private void DrawEditor(Vector2 size) {
-        if (selectedRouteIndex == -1) return;
-
-        var routeSource = VisibleRoutes;
-        if (routeSource.Count == 0) return;
-        var route = selectedRouteIndex >= routeSource.Count ? routeSource.Last() : routeSource[selectedRouteIndex];
+        var route = _selectedRoute;
+        if (route == null || !RouteDB.Routes.Contains(route)) return;
 
         using (ImRaii.Child("Editor", size)) {
-            if (ImGuiComponents.IconButton(PlayIcon)) {
+            if (ImGuiEx.IconButton(PlayIcon)) {
                 if (Exec.CurrentRoute != null)
                     Exec.Paused = !Exec.Paused;
                 if (Exec.CurrentRoute == null && route.Waypoints.Count > 0)
@@ -318,191 +341,126 @@ public class GatherWindow : Window {
 
             ImGui.PushStyleColor(ImGuiCol.Button, loop ? greenColor : redColor);
             ImGui.PushStyleColor(ImGuiCol.ButtonHovered, loop ? greenColor : redColor);
-            if (ImGuiComponents.IconButton(FontAwesomeIcon.SyncAlt))
+            if (ImGuiEx.IconButton(FontAwesomeIcon.SyncAlt))
                 loop ^= true;
             ImGui.PopStyleColor(2);
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Loop Route");
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(Localization.GetText(LocalizationKeys.Gathering.LoopRoute));
             ImGui.SameLine();
 
             if (Exec.CurrentRoute != null) {
-                if (ImGuiComponents.IconButton(FontAwesomeIcon.Stop))
+                if (ImGuiEx.IconButton(FontAwesomeIcon.Stop)) {
+                    if (Service.RareAnimalCapture.Active) Service.RareAnimalCapture.Stop();
                     Exec.Finish();
-                if (ImGui.IsItemHovered()) ImGui.SetTooltip("Stop Route");
+                }
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip(Localization.GetText(LocalizationKeys.Gathering.StopRoute));
                 ImGui.SameLine();
             }
 
             var canDelete = !ImGui.GetIO().KeyCtrl;
             using (ImRaii.Disabled(canDelete)) {
-                if (ImGuiComponents.IconButton(FontAwesomeIcon.Trash)) {
-                    if (Exec.CurrentRoute == route)
+                if (ImGuiEx.IconButton(FontAwesomeIcon.Trash)) {
+                    if (Exec.SourceRoute == route)
                         Exec.Finish();
                     RouteDB.Routes.Remove(route);
-                    RefreshFilteredRoutes();
-                    selectedRouteIndex = Math.Min(selectedRouteIndex, VisibleRoutes.Count - 1);
+                    _selectedRoute = null;
                     RouteDB.NotifyModified();
+                    return;
                 }
             }
-            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip("Delete Route (Hold CTRL)");
+            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip(Localization.GetText(LocalizationKeys.Gathering.DeleteRouteHoldCtrl));
             ImGui.SameLine();
 
-            if (ImGuiComponents.IconButton(FontAwesomeIcon.FileExport)) {
+            if (ImGuiEx.IconButton(FontAwesomeIcon.FileExport)) {
                 ImGui.SetClipboardText(JsonConvert.SerializeObject(route));
             }
             if (ImGui.IsItemHovered()) {
-                ImGui.SetTooltip("Export Route (\uE052 Base64)");
+                ImGui.SetTooltip(Localization.GetText(LocalizationKeys.Gathering.ExportRoute));
                 if (ImGui.IsMouseClicked(ImGuiMouseButton.Right))
                     ImGui.SetClipboardText(Utils.ToCompressedBase64(route));
             }
 
             ImGui.SameLine();
-            if (ImGuiComponents.IconButton(FontAwesomeIcon.EllipsisH))
+            if (ImGuiEx.IconButton(FontAwesomeIcon.EllipsisH))
                 ImGui.OpenPopup("##MassEditing");
             DrawMassEditContextMenu(route);
 
             var name = route.Name;
-            var group = route.Group;
-            var movementType = Service.Condition[ConditionFlag.InFlight] ? Movement.MountFly : Service.Condition[ConditionFlag.Mounted] ? Movement.MountNoFly : Movement.Normal;
-            ImGui.TextV("Name: ");
+
+            ImGuiEx.TextV(Localization.GetText(LocalizationKeys.Gathering.Name));
             ImGui.SameLine();
             if (ImGui.InputText("##name", ref name, 256)) {
                 route.Name = name;
                 RouteDB.NotifyModified();
             }
             ImGui.SameLine();
-            if (ImGuiComponents.IconButton(FontAwesomeIcon.Plus)) {
+            if (ImGuiEx.IconButton(FontAwesomeIcon.Plus)) {
                 Exec.Finish();
                 var player = Service.ObjectTable.LocalPlayer;
                 if (player != null) {
-                    route.Waypoints.Add(new() { Position = player.Position, Radius = RouteDB.DefaultWaypointRadius, ZoneID = Service.ClientState.TerritoryType, Movement = movementType });
+                    route.Waypoints.Add(new() { Position = player.Position, Radius = RouteDB.DefaultWaypointRadius, ZoneID = Service.ClientState.TerritoryType });
                     RouteDB.NotifyModified();
                 }
             }
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Add Waypoint: Current Position");
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(Localization.GetText(LocalizationKeys.Gathering.AddWaypointCurrentPosition));
             ImGui.SameLine();
-            if (ImGuiComponents.IconButton(FontAwesomeIcon.UserPlus)) {
+            if (ImGuiEx.IconButton(FontAwesomeIcon.UserPlus)) {
                 var target = Service.TargetManager.Target;
                 if (target != null) {
-                    route.Waypoints.Add(new() { Position = target.Position, Radius = RouteDB.DefaultInteractionRadius, ZoneID = Service.ClientState.TerritoryType, Movement = movementType, InteractWithOID = target.BaseId, InteractWithName = target.Name.ToString().ToLower() });
+                    route.Waypoints.Add(new() { Position = target.Position, Radius = RouteDB.DefaultInteractionRadius, ZoneID = Service.ClientState.TerritoryType, InteractWithOID = target.BaseId, InteractWithName = target.Name.ToString().ToLower() });
                     RouteDB.NotifyModified();
                     Exec.Start(route, route.Waypoints.Count - 1, false, false);
                 }
             }
-            if (ImGui.IsItemHovered()) ImGui.SetTooltip("Add Waypoint: Interact with Target");
+            if (ImGui.IsItemHovered()) ImGui.SetTooltip(Localization.GetText(LocalizationKeys.Gathering.AddWaypointInteractWithTarget));
 
-            ImGui.TextV("Group: ");
+            ImGuiEx.TextV(Localization.GetText(LocalizationKeys.Gathering.Group));
             ImGui.SameLine();
-            if (ImGui.InputText("##group", ref group, 256)) {
-                route.Group = group;
-                RouteDB.NotifyModified();
-            }
-
-            if (RouteDB.AutoGather) {
-                ImGui.TextV("Item Target: ");
-                ImGui.SameLine();
-                if (UICombo.ExcelSheetCombo("##Gatherables", out GatheringItem gatherable, _ => $"[{route.TargetGatherItem}] {Item.GetRow((uint)route.TargetGatherItem)?.Name.ToString()}", x => $"[{x.RowId}] {Item.GetRow(x.Item.RowId)?.Name.ToString()}", x => x.Item.RowId != 0)) {
-                    route.TargetGatherItem = (int)gatherable.Item.RowId;
-                    RouteDB.NotifyModified();
-                }
-                if (route.TargetGatherItem != 0) {
-                    ImGui.SameLine();
-                    if (ImGui.IconButton(FontAwesomeIcon.Undo, "ClearItemTarget")) {
-                        route.TargetGatherItem = 0;
-                        RouteDB.NotifyModified();
-                    }
-                }
-            }
+            ImGui.TextUnformatted(GroupLabel(GroupKey(route.Group)));
 
             using (ImRaii.Child("waypoints")) {
                 for (var i = 0; i < route.Waypoints.Count; ++i) {
                     var wp = route.Waypoints[i];
-                    foreach (var wn in _tree.Node($"#{i + 1}: [x: {wp.Position.X:f0}, y: {wp.Position.Y:f0}, z: {wp.Position.Z:f0}] ({wp.Movement}) {(wp.InteractWithOID != 0 ? $" @ {wp.InteractWithName} ({wp.InteractWithOID:X})" : "")}###{i}", color: wp.IsPhantom ? ImGuiColors.HealerGreen.ToHex() : 0xffffffff, contextMenu: () => ContextMenuWaypoint(route, i)))
+                    foreach (var wn in _tree.Node($"#{i + 1}: [x: {wp.Position.X:f0}, y: {wp.Position.Y:f0}, z: {wp.Position.Z:f0}] {(wp.InteractWithOID != 0 ? $" @ {wp.InteractWithName} ({wp.InteractWithOID:X})" : "")}###{i}", color: wp.IsPhantom ? ImGuiColors.HealerGreen.ToHex() : 0xffffffff, contextMenu: () => ContextMenuWaypoint(route, i)))
                         DrawWaypoint(wp);
                 }
             }
         }
     }
 
-    private bool pathfind;
-    private uint zoneID;
     private float radius;
     private InteractionType interaction;
     private void DrawMassEditContextMenu(Route route) {
         using var popup = ImRaii.Popup("##MassEditing");
         if (!popup) return;
 
-        Utils.DrawSection("Route Settings", ImGuiColors.ParsedGold);
-        if (UICombo.ExcelSheetCombo("##Foods", out Item i, _ => $"[{route.Food}] {Item.GetRow((uint)route.Food)?.Name}", x => $"[{x.RowId}] {x.Name}", x => x.ItemUICategory.RowId == 46)) {
-            route.Food = (int)i.RowId;
-            RouteDB.NotifyModified();
-        }
-        if (RouteDB.GlobalFood != 0) {
-            ImGui.SameLine();
-            if (ImGui.IconButton(FontAwesomeIcon.Undo, "ClearLocalFood")) {
-                route.Food = 0;
-                RouteDB.NotifyModified();
-            }
-        }
-        ImGuiComponents.HelpMarker("Food set here will apply to this route only and overrides the global food setting.");
-
         Utils.DrawSection("Mass Editing", ImGuiColors.ParsedGold);
-        ImGui.Checkbox("Pathfind", ref pathfind);
+        ImGui.InputFloat(Localization.GetLabel(LocalizationKeys.Gathering.Radius, "Radius"), ref radius);
         ImGui.SameLine();
-        if (ImGui.Button("Apply All###Pathfind")) {
-            route?.Waypoints.ForEach(x => x.Pathfind = pathfind);
-            RouteDB.NotifyModified();
-        }
-
-        ImGui.InputUInt("Zone", ref zoneID);
-        ImGui.SameLine();
-        if (ImGui.Button("Apply All###Zone")) {
-            route?.Waypoints.ForEach(x => x.ZoneID = zoneID);
-            RouteDB.NotifyModified();
-        }
-
-        ImGui.InputFloat("Radius", ref radius);
-        ImGui.SameLine();
-        if (ImGui.Button("Apply All###Radius")) {
+        if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.ApplyAll, "Radius"))) {
             route?.Waypoints.ForEach(x => x.Radius = radius);
             RouteDB.NotifyModified();
         }
 
-        UICombo.Enum("Interaction type", ref interaction);
+        UICombo.Enum(Localization.GetLabel(LocalizationKeys.Gathering.InteractionTypeLabel, "Interaction type"), ref interaction);
         ImGui.SameLine();
-        if (ImGui.Button("Apply All###Interaction")) {
+        if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.ApplyAll, "Interaction"))) {
             route?.Waypoints.ForEach(x => x.Interaction = interaction);
             RouteDB.NotifyModified();
         }
     }
 
     private void DrawWaypoint(Waypoint wp) {
-        if (ImGui.IconButton(FontAwesomeIcon.MapMarker) && Player.Available) {
+        if (ImGuiEx.IconButton(FontAwesomeIcon.MapMarker) && Player.Available) {
             wp.Position = Player.Position;
             wp.ZoneID = Service.ClientState.TerritoryType;
             RouteDB.NotifyModified();
         }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Set Position to Current");
-        ImGui.SameLine();
-        if (ImGui.InputFloat3("Position", ref wp.Position))
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Localization.GetText(LocalizationKeys.Gathering.SetPositionToCurrent));
+
+        if (ImGui.InputFloat(Localization.GetLabel(LocalizationKeys.Gathering.RadiusYalms, "Radius (yalms)"), ref wp.Radius))
             RouteDB.NotifyModified();
 
-        if (ImGui.InputUInt("Zone ID", ref wp.ZoneID))
-            RouteDB.NotifyModified();
-
-        if (ImGui.InputFloat("Radius (yalms)", ref wp.Radius))
-            RouteDB.NotifyModified();
-
-        if (UICombo.Enum("Movement mode", ref wp.Movement))
-            RouteDB.NotifyModified();
-
-        ImGui.SameLine();
-        using (var noNav = ImRaii.Disabled(!Service.Navmesh.IsEnabled)) {
-            if (ImGui.Checkbox("Pathfind?", ref wp.Pathfind))
-                RouteDB.NotifyModified();
-        }
-        if (!Service.Navmesh.IsEnabled)
-            if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled)) ImGui.SetTooltip($"This features requires {NavmeshIPC.Name} to be installed.");
-
-        if (ImGuiComponents.IconButton(FontAwesomeIcon.UserPlus)) {
+        if (ImGuiEx.IconButton(FontAwesomeIcon.UserPlus)) {
             if (wp.InteractWithOID == default) {
                 var target = Service.TargetManager.Target;
                 if (target != null) {
@@ -516,86 +474,107 @@ public class GatherWindow : Window {
             else
                 wp.InteractWithOID = default;
         }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Add/Remove target from waypoint");
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Localization.GetText(LocalizationKeys.Gathering.AddRemoveTargetFromWaypoint));
         ImGui.SameLine();
-        if (ImGui.IconButton(FontAwesomeIcon.CommentDots)) {
+        if (ImGuiEx.IconButton(FontAwesomeIcon.CommentDots)) {
             wp.showInteractions ^= true;
             RouteDB.NotifyModified();
         }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Toggle Interactions");
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Localization.GetText(LocalizationKeys.Gathering.ToggleInteractions));
         ImGui.SameLine();
-        if (ImGui.IconButton(FontAwesomeIcon.Clock)) {
+        if (ImGuiEx.IconButton(FontAwesomeIcon.Clock)) {
             wp.showWaits ^= true;
             RouteDB.NotifyModified();
         }
-        if (ImGui.IsItemHovered()) ImGui.SetTooltip("Toggle Waits");
+        if (ImGui.IsItemHovered()) ImGui.SetTooltip(Localization.GetText(LocalizationKeys.Gathering.ToggleWaits));
 
         if (wp.showInteractions) {
-            if (UICombo.Enum("Interaction Type", ref wp.Interaction))
+            if (UICombo.Enum(Localization.GetLabel(LocalizationKeys.Gathering.InteractionType, "Interaction Type"), ref wp.Interaction))
                 RouteDB.NotifyModified();
             switch (wp.Interaction) {
                 case InteractionType.None: break;
                 case InteractionType.Standard: break;
                 case InteractionType.StartRoute:
-                    if (UICombo.String("Route Name", [.. RouteDB.Routes.Select(r => r.Name)], ref wp.RouteName))
+                    if (UICombo.String(Localization.GetLabel(LocalizationKeys.Gathering.RouteName, "Route Name"), [.. RouteDB.Routes.Select(r => r.Name)], ref wp.RouteName))
                         RouteDB.NotifyModified();
                     break;
-                case InteractionType.NodeScan:
-                    ImGui.SameLine();
-                    Utils.WorkInProgressIcon();
-                    ImGuiComponents.HelpMarker("Node scanning will check the object table for nearby targetable gathering points, failing that will use your gatherer's reveal node ability and navigate to that. It will create a new phantom waypoint with the aforementioned information and navigate to it. Every phantom waypoint will also node scan. These special waypoints do not get saved to the route.");
-                    ImGui.TextUnformatted("This feature will have trouble with land nodes at the moment.");
-                    break;
+
             }
         }
 
         if (wp.showWaits) {
             if (ImGui.InputFloat2("Eorzean Time Wait", ref wp.WaitTimeET))
                 RouteDB.NotifyModified();
-            if (ImGui.SliderInt("Wait (ms)", ref wp.WaitTimeMs, 0, 60000))
+            if (ImGui.SliderInt(Localization.GetLabel(LocalizationKeys.Gathering.WaitMs, "Wait (ms)"), ref wp.WaitTimeMs, 0, 60000))
                 RouteDB.NotifyModified();
-            if (UICombo.Enum("Wait for Condition", ref wp.WaitForCondition))
+            if (UICombo.Enum(Localization.GetLabel(LocalizationKeys.Gathering.WaitForCondition, "Wait for Condition"), ref wp.WaitForCondition))
                 RouteDB.NotifyModified();
         }
     }
 
+    private static string GroupLabel(string group) => group.Length == 0
+        ? Localization.GetText(LocalizationKeys.Gathering.Ungrouped) : group;
+
     private void ContextMenuGroup(string group) {
-        var old = group;
-        ImGui.TextV("Name: ");
-        ImGui.SameLine();
-        if (ImGui.InputText("##groupname", ref group, 256)) {
-            RouteDB.Routes.Where(r => r.Group == old).ToList().ForEach(r => r.Group = group);
+        ImGui.TextUnformatted(Localization.GetText(LocalizationKeys.Gathering.RenameGroup));
+        var name = group;
+        if (ImGui.InputText("###group-name", ref name, 256, ImGuiInputTextFlags.EnterReturnsTrue)
+            && GroupKey(name) is { Length: > 0 } target && target != group) {
+            foreach (var route in RouteDB.Routes.Where(route => GroupKey(route.Group) == group))
+                route.Group = target;
             RouteDB.NotifyModified();
+            ImGui.CloseCurrentPopup();
         }
+    }
+
+    private void ContextMenuRoute(Route route) {
+        if (!ImGui.BeginMenu(Localization.GetLabel(LocalizationKeys.Gathering.MoveToGroup))) return;
+        var current = GroupKey(route.Group);
+        foreach (var group in GetGroups(RouteDB, true)) {
+            using var groupScope = ImRaii.PushId(group.Length == 0 ? "ungrouped" : "group:" + group);
+            if (ImGui.MenuItem($"{GroupLabel(group)}###move", "", group == current, group != current)) {
+                route.Group = group;
+                RouteDB.NotifyModified();
+            }
+        }
+        ImGui.Separator();
+        ImGui.TextUnformatted(Localization.GetText(LocalizationKeys.Gathering.NewGroup));
+        var name = string.Empty;
+        if (ImGui.InputText("###new-group", ref name, 256, ImGuiInputTextFlags.EnterReturnsTrue)
+            && GroupKey(name) is { Length: > 0 } target && target != current) {
+            route.Group = target;
+            RouteDB.NotifyModified();
+            ImGui.CloseCurrentPopup();
+        }
+        ImGui.EndMenu();
     }
 
     private void ContextMenuWaypoint(Route r, int i) {
-        if (ImGui.MenuItem("Execute this step only"))
+        if (ImGui.MenuItem(Localization.GetLabel(LocalizationKeys.Gathering.ExecuteSingleStep, "Execute this step only")))
             Exec.Start(r, i, false, false, r.Waypoints[i].Pathfind);
 
-        if (ImGui.MenuItem("Execute route once starting from this step"))
+        if (ImGui.MenuItem(Localization.GetLabel(LocalizationKeys.Gathering.ExecuteFromHereOnce, "Execute route once starting from this step")))
             Exec.Start(r, i, true, false, r.Waypoints[i].Pathfind);
 
-        if (ImGui.MenuItem("Execute route starting from this step and then loop"))
+        if (ImGui.MenuItem(Localization.GetLabel(LocalizationKeys.Gathering.ExecuteFromHereLoop, "Execute route starting from this step and then loop")))
             Exec.Start(r, i, true, true, r.Waypoints[i].Pathfind);
 
-        var movementType = Service.Condition[ConditionFlag.InFlight] ? Movement.MountFly : Service.Condition[ConditionFlag.Mounted] ? Movement.MountNoFly : Movement.Normal;
         var target = Service.TargetManager.Target;
 
-        if (ImGui.MenuItem($"Swap to {(r.Waypoints[i].InteractWithOID != default ? "normal waypoint" : "interact waypoint")}")) {
+        if (ImGui.MenuItem(Localization.GetLabel(r.Waypoints[i].InteractWithOID != default ? LocalizationKeys.Gathering.SwapToNormalWaypoint : LocalizationKeys.Gathering.SwapToInteractWaypoint, r.Waypoints[i].InteractWithOID != default ? "Swap to normal waypoint" : "Swap to interact waypoint"))) {
             _postDraw.Add(() => {
                 r.Waypoints[i].InteractWithOID = r.Waypoints[i].InteractWithOID != default ? default : target?.BaseId ?? default;
                 RouteDB.NotifyModified();
             });
         }
 
-        if (ImGui.MenuItem("Insert step above")) {
+        if (ImGui.MenuItem(Localization.GetLabel(LocalizationKeys.Gathering.InsertStepAbove, "Insert step above"))) {
             _postDraw.Add(() => {
                 if (i > 0 && i < r.Waypoints.Count) {
-                    if (Exec.CurrentRoute == r)
+                    if (Exec.SourceRoute == r)
                         Exec.Finish();
                     if (Service.ObjectTable.LocalPlayer != null) {
-                        r.Waypoints.Insert(i, new() { Position = Player.Position, Radius = RouteDB.DefaultWaypointRadius, ZoneID = Service.ClientState.TerritoryType, Movement = movementType });
+                        r.Waypoints.Insert(i, new() { Position = Player.Position, Radius = RouteDB.DefaultWaypointRadius, ZoneID = Service.ClientState.TerritoryType });
                         RouteDB.NotifyModified();
                     }
                 }
@@ -604,23 +583,23 @@ public class GatherWindow : Window {
         if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) {
             _postDraw.Add(() => {
                 if (i > 0 && i < r.Waypoints.Count) {
-                    if (Exec.CurrentRoute == r)
+                    if (Exec.SourceRoute == r)
                         Exec.Finish();
                     if (target != null) {
-                        r.Waypoints.Insert(i, new() { Position = target.Position, Radius = RouteDB.DefaultInteractionRadius, ZoneID = Service.ClientState.TerritoryType, Movement = movementType, InteractWithOID = target.BaseId, InteractWithName = target.Name.ToString().ToLower() });
+                        r.Waypoints.Insert(i, new() { Position = target.Position, Radius = RouteDB.DefaultInteractionRadius, ZoneID = Service.ClientState.TerritoryType, InteractWithOID = target.BaseId, InteractWithName = target.Name.ToString().ToLower() });
                         RouteDB.NotifyModified();
                     }
                 }
             });
         }
 
-        if (ImGui.MenuItem("Insert step below")) {
+        if (ImGui.MenuItem(Localization.GetLabel(LocalizationKeys.Gathering.InsertStepBelow, "Insert step below"))) {
             _postDraw.Add(() => {
                 if (i > 0 && i < r.Waypoints.Count) {
-                    if (Exec.CurrentRoute == r)
+                    if (Exec.SourceRoute == r)
                         Exec.Finish();
                     if (Service.ObjectTable.LocalPlayer != null) {
-                        r.Waypoints.Insert(i + 1, new() { Position = Player.Position, Radius = RouteDB.DefaultWaypointRadius, ZoneID = Service.ClientState.TerritoryType, Movement = movementType });
+                        r.Waypoints.Insert(i + 1, new() { Position = Player.Position, Radius = RouteDB.DefaultWaypointRadius, ZoneID = Service.ClientState.TerritoryType });
                         RouteDB.NotifyModified();
                     }
                 }
@@ -629,20 +608,20 @@ public class GatherWindow : Window {
         if (ImGui.IsItemClicked(ImGuiMouseButton.Right)) {
             _postDraw.Add(() => {
                 if (i > 0 && i < r.Waypoints.Count) {
-                    if (Exec.CurrentRoute == r)
+                    if (Exec.SourceRoute == r)
                         Exec.Finish();
                     if (target != null) {
-                        r.Waypoints.Insert(i + 1, new() { Position = target.Position, Radius = RouteDB.DefaultInteractionRadius, ZoneID = Service.ClientState.TerritoryType, Movement = movementType, InteractWithOID = target.BaseId, InteractWithName = target.Name.ToString().ToLower() });
+                        r.Waypoints.Insert(i + 1, new() { Position = target.Position, Radius = RouteDB.DefaultInteractionRadius, ZoneID = Service.ClientState.TerritoryType, InteractWithOID = target.BaseId, InteractWithName = target.Name.ToString().ToLower() });
                         RouteDB.NotifyModified();
                     }
                 }
             });
         }
 
-        if (ImGui.MenuItem("Move up")) {
+        if (ImGui.MenuItem(Localization.GetLabel(LocalizationKeys.Common.MoveUp, "Move up"))) {
             _postDraw.Add(() => {
                 if (i > 0 && i < r.Waypoints.Count) {
-                    if (Exec.CurrentRoute == r)
+                    if (Exec.SourceRoute == r)
                         Exec.Finish();
                     var wp = r.Waypoints[i];
                     r.Waypoints.RemoveAt(i);
@@ -652,10 +631,10 @@ public class GatherWindow : Window {
             });
         }
 
-        if (ImGui.MenuItem("Move down")) {
+        if (ImGui.MenuItem(Localization.GetLabel(LocalizationKeys.Common.MoveDown, "Move down"))) {
             _postDraw.Add(() => {
                 if (i + 1 < r.Waypoints.Count) {
-                    if (Exec.CurrentRoute == r)
+                    if (Exec.SourceRoute == r)
                         Exec.Finish();
                     var wp = r.Waypoints[i];
                     r.Waypoints.RemoveAt(i);
@@ -665,10 +644,10 @@ public class GatherWindow : Window {
             });
         }
 
-        if (ImGui.MenuItem("Delete")) {
+        if (ImGui.MenuItem(Localization.GetLabel(LocalizationKeys.Common.Delete, "Delete"))) {
             _postDraw.Add(() => {
                 if (i < r.Waypoints.Count) {
-                    if (Exec.CurrentRoute == r)
+                    if (Exec.SourceRoute == r)
                         Exec.Finish();
                     r.Waypoints.RemoveAt(i);
                     RouteDB.NotifyModified();

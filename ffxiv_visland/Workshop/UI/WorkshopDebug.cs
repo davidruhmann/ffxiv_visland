@@ -1,4 +1,5 @@
-﻿using Dalamud.Interface.Utility.Raii;
+using ECommons.ImGuiMethods;
+using Dalamud.Interface.Utility.Raii;
 using FFXIVClientStructs.FFXIV.Client.Game.MJI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using Dalamud.Bindings.ImGui;
@@ -21,14 +22,14 @@ public unsafe class WorkshopDebug {
     }
 
     public void Draw() {
-        if (ImGui.Button("Clear current cycle"))
+        if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Workshop.ClearCurrentCycle, "Clear current cycle")))
             WorkshopUtils.ClearCurrentCycleSchedule();
         ImGui.SameLine();
-        if (ImGui.Button("Refresh favours/demand"))
+        if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Workshop.RefreshFavoursDemand, "Refresh favours/demand")))
             WorkshopUtils.RequestDemandFavours();
 
         ImGui.SameLine();
-        if (ImGui.Button("Void 2nd rest (this week)"))
+        if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Workshop.Void2ndRestThisWeek, "Void 2nd rest (this week)")))
             WorkshopUtils.VoidSecondRestThisWeek();
 
         var curWeek = WorkshopUtils.CurrentWeek();
@@ -117,23 +118,23 @@ public unsafe class WorkshopDebug {
             DrawFavourSetup(0, 4, 8);
             DrawFavourSetup(1, 6, 6);
             DrawFavourSetup(2, 8, 8);
-            ImGui.TextV("Init from game week:");
+            ImGuiEx.TextV(Localization.GetText(LocalizationKeys.Workshop.InitFromGameWeek));
             ImGui.SameLine();
-            if (ImGui.Button("Fetch demand"))
+            if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Workshop.FetchDemand, "Fetch demand")))
                 WorkshopUtils.RequestDemandFavours();
             ImGui.SameLine();
-            if (ImGui.Button("Prev"))
+            if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.Prev, "Prev")))
                 InitFavoursFromGame(0, -1);
             using (ImRaii.Disabled(mji->DemandDirty)) {
                 ImGui.SameLine();
-                if (ImGui.Button("This"))
+                if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.This, "This")))
                     InitFavoursFromGame(3, mji->CurrentPopularity);
                 ImGui.SameLine();
-                if (ImGui.Button("Next"))
+                if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.Next, "Next")))
                     InitFavoursFromGame(6, mji->NextPopularity);
             }
 
-            if (ImGui.Button("Solve!"))
+            if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Workshop.Solve, "Solve!")))
                 _favourSolution = new(_favourState);
 
             if (_favourSolution != null) {
@@ -198,7 +199,7 @@ public unsafe class WorkshopDebug {
     }
 
     private void DrawFavourSetup(int idx, int duration, int req) {
-        ImGui.TextV($"{duration}h:");
+        ImGuiEx.TextV($"{duration}h:");
         ImGui.SameLine();
         UICombo.UInt($"###c{idx}", _itemNames, ref _favourState.CraftObjectIds[idx], i => i != 0 && MJICraftworksObject.GetRow(i)?.CraftingTime == duration);
         ImGui.SameLine();

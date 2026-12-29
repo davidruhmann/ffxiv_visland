@@ -4,16 +4,5 @@ A plugin to automate nearly everything involving Island Sanctuary.
 
 Repo
 ```
-https://puni.sh/api/repository/veyn
+https://raw.githubusercontent.com/davidruhmann/ffxiv_visland/master/repo.json
 ```
-
-For presets, see the Wiki: https://github.com/awgil/ffxiv_visland/wiki
-
-
-
-
-
-
-
-
-

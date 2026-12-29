@@ -1,4 +1,5 @@
-﻿using Dalamud.Interface.Utility.Raii;
+using Dalamud.Interface.Utility.Raii;
+using ECommons.Throttlers;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using Dalamud.Bindings.ImGui;
@@ -12,9 +13,9 @@ namespace visland.Export;
 unsafe class ExportWindow : UIAttachedWindow {
     private readonly ExportConfig _config;
     private readonly ExportDebug _debug = new();
-    private readonly Throttle _exportThrottle = new(); // export seems to close & reopen window?..
+    private readonly EzThrottler<string> _exportThrottle = new(); // export seems to close & reopen window?..
 
-    public ExportWindow() : base("Exports Automation", "MJIDisposeShop", new(400, 600)) {
+    public ExportWindow() : base(Localization.GetLabel(LocalizationKeys.Windows.ExportTitle, "Exports Automation"), "MJIDisposeShop", new(400, 600)) {
         _config = Service.Config.Get<ExportConfig>();
     }
 
@@ -25,38 +26,38 @@ unsafe class ExportWindow : UIAttachedWindow {
     }
 
     public override void OnOpen() {
-        if (_config.AutoSell) {
-            _exportThrottle.Exec(AutoExport, 2);
-        }
+        if (_config.AutoSell && _exportThrottle.Throttle("export", 2000))
+            AutoExport();
     }
 
     public override void Draw() {
+        WindowName = Localization.GetLabel(LocalizationKeys.Windows.ExportTitle, "Exports Automation");
         using var tabs = ImRaii.TabBar("Tabs");
         if (tabs) {
-            using (var tab = ImRaii.TabItem("Main"))
+            using (var tab = ImRaii.TabItem(Localization.GetLabel(LocalizationKeys.Common.Main, "Main")))
                 if (tab)
                     DrawMain();
-            using (var tab = ImRaii.TabItem("Debug"))
+            using (var tab = ImRaii.TabItem(Localization.GetLabel(LocalizationKeys.Common.Debug, "Debug")))
                 if (tab)
                     _debug.Draw();
         }
     }
 
     private void DrawMain() {
-        if (ImGui.Checkbox("Auto Export", ref _config.AutoSell))
+        if (ImGui.Checkbox(Localization.GetLabel(LocalizationKeys.Export.AutoExport, "Auto Export"), ref _config.AutoSell))
             _config.NotifyModified();
         ImGui.PushItemWidth(150);
-        if (ImGui.SliderInt("Sell normal above", ref _config.NormalLimit, 0, 999))
+        if (ImGui.SliderInt(Localization.GetLabel(LocalizationKeys.Export.SellNormalAbove, "Sell normal above"), ref _config.NormalLimit, 0, 999))
             _config.NotifyModified();
-        if (ImGui.SliderInt("Sell granary above", ref _config.GranaryLimit, 0, 999))
+        if (ImGui.SliderInt(Localization.GetLabel(LocalizationKeys.Export.SellGranaryAbove, "Sell granary above"), ref _config.GranaryLimit, 0, 999))
             _config.NotifyModified();
-        if (ImGui.SliderInt("Sell farm above", ref _config.FarmLimit, 0, 999))
+        if (ImGui.SliderInt(Localization.GetLabel(LocalizationKeys.Export.SellFarmAbove, "Sell farm above"), ref _config.FarmLimit, 0, 999))
             _config.NotifyModified();
-        if (ImGui.SliderInt("Sell pasture above", ref _config.PastureLimit, 0, 999))
+        if (ImGui.SliderInt(Localization.GetLabel(LocalizationKeys.Export.SellPastureAbove, "Sell pasture above"), ref _config.PastureLimit, 0, 999))
             _config.NotifyModified();
         ImGui.PopItemWidth();
 
-        if (ImGui.Button("Sell everything above configured limits"))
+        if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Export.SellEverythingAboveConfiguredLimits, "Sell everything above configured limits")))
             AutoExport();
     }
 

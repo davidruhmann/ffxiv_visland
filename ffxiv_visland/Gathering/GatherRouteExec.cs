@@ -1,6 +1,7 @@
-﻿using Dalamud.Game.ClientState.Conditions;
+using FFXIVClientStructs.FFXIV.Client.Game.MJI;
+using ECommons.Throttlers;
+using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Types;
-using Dalamud.Game.Text;
 using Dalamud.Game.Text.SeStringHandling;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
@@ -12,7 +13,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
-using visland.Gathering.AutoGather;
 using visland.Helpers;
 using ObjectKind = Dalamud.Game.ClientState.Objects.Enums.ObjectKind;
 
@@ -21,6 +21,7 @@ namespace visland.Gathering;
 public class GatherRouteExec : IDisposable {
     public GatherRouteDB RouteDB;
     public GatherRouteDB.Route? CurrentRoute;
+    public GatherRouteDB.Route? SourceRoute { get; private set; }
     public int CurrentWaypoint;
     public bool ContinueToNext;
     public bool Paused;
@@ -28,9 +29,6 @@ public class GatherRouteExec : IDisposable {
     public bool Waiting;
     public long WaitUntil;
     public bool Pathfind;
-    public GatheringAddon.Gathering? GatheringAM;
-    public GatheringAddon.Gathering.GatheredItem? GatheredItem;
-    public GatheringAddon.GatheringMasterpiece? GatheringCollectableAM;
 
     public State CurrentState;
     public enum State {
@@ -41,294 +39,341 @@ public class GatherRouteExec : IDisposable {
         Pathfinding,
         Moving,
         WaitingForDestination,
-        Eating,
         Mounting,
         Dismounting,
+        WaitingForLanding,
         Jumping,
-        JobSwapping,
-        Teleporting,
         Interacting,
-        ExtractingMateria,
-        PurifyingCollectables,
-        RepairingGear,
         Waiting,
-        WaitingForAutoRetainer,
         AdjustingPosition,
     }
 
-    private readonly OverrideCamera _camera = new();
-    private readonly OverrideMovement _movement = new();
-
-    private readonly Throttle _interact = new();
-    private readonly Queue<long> _recentErrors = new();
-    private const int MaxRecentErrors = 5;
+    private readonly MovementOperation _movement;
+    private readonly GatheringActionGate _actionGate = new();
+    private readonly DismountController _dismount = new(() => new ClibDismountTask());
+    private HashSet<string>? _localizedInventoryFullMessages;
+    private readonly NavigationRecovery _recovery = new();
+    private int _recoveryWaypoint = -1;
+    private bool NavigationUsesVolume => Player.InclusiveFlying;
+    private bool _navigationWasDiving, _offMeshUsesVolume;
+    private long _nextOffMeshMoveAt;
+    private long _nextShortcutMoveAt, _nextShortcutCheckAt;
+    private readonly EzThrottler<string> _interact = new();
 
     public GatherRouteExec() {
         RouteDB = Service.Config.Get<GatherRouteDB>();
+        _movement = new(() => Service.Navmesh.Stop(),
+            (path, volume) => Service.Navmesh.MoveTo(path, volume),
+            (target, allowFlight) => Service.Navmesh.PathfindAndMoveTo(target, allowFlight,
+                CurrentRoute?.Waypoints.ElementAtOrDefault(CurrentWaypoint)?.Radius, RouteDB.MountId, RouteDB.MountDistance));
         Service.Framework.Update += Update;
+        Service.ToastGui.ErrorToast += OnGatheringError;
     }
 
     public void Dispose() {
         Service.Framework.Update -= Update;
+        Service.ToastGui.ErrorToast -= OnGatheringError;
         Finish();
-        _camera.Dispose();
-        _movement.Dispose();
     }
 
-    public void Start(GatherRouteDB.Route route, int waypoint, bool continueToNext, bool loopAtEnd, bool pathfind = false) {
+    public void Start(GatherRouteDB.Route route, int waypoint, bool continueToNext, bool loopAtEnd, bool pathfind = false)
+    {
+        if (!IslandGatheringPolicy.CanRun(Player.Available, Player.IsOnIsland, Player.Territory, route.Waypoints.Select(w => w.ZoneID))) {
+            Service.ChatGui.PrintError(Localization.GetText(LocalizationKeys.Gathering.IslandRouteRequired));
+            return;
+        }
+        if (waypoint < 0 || waypoint >= route.Waypoints.Count)
+            return;
+        if (!Service.Navmesh.IsEnabled) {
+            Service.ChatGui.PrintError(Localization.GetText(LocalizationKeys.Gathering.NavmeshRequired));
+            return;
+        }
+        Finish();
+        _navigationWasDiving = Player.IsDiving;
+        _recovery.Reset();
+        SourceRoute = route;
+        // Preserve recorded order for every entry point; navigation only optimizes travel to the next waypoint.
         CurrentState = State.None;
         CurrentRoute = route;
         route.Waypoints.RemoveAll(x => x.IsPhantom);
         CurrentWaypoint = waypoint;
         ContinueToNext = continueToNext;
         Loop = loopAtEnd;
-        route.Waypoints[waypoint].Pathfind = pathfind;
-        Pathfind = pathfind;
-        _camera.Enabled = true;
-        _movement.Enabled = true;
+        Pathfind = true;
     }
 
     public void Finish() {
+        _dismount.Reset();
+        _movement.Cancel();
+        _movement.Shortcut.Reset();
+        _movement.OffMesh.Reset();
+
+        _actionGate.Reset();
+        _movement.Jump.Reset();
+        _movement.Detour.Reset();
+        _movement.Stuck.Reset();
+        _recovery.ResetRetries();
+        _recoveryWaypoint = -1;
+        _movement.Requested = false;
         SetState(State.None);
         if (CurrentRoute == null) return;
 
         CurrentRoute.Waypoints.RemoveAll(x => x.IsPhantom);
         CurrentRoute = null;
+        SourceRoute = null;
         CurrentWaypoint = 0;
         ContinueToNext = false;
         Waiting = false;
         Paused = false;
-        _camera.Enabled = false;
-        _movement.Enabled = false;
-        CompatModule.RestoreChanges();
-        if (Pathfind && Service.Navmesh.IsRunning())
-            Service.Navmesh.Stop();
+        if (Pathfind)
+            _movement.StopNavigation();
     }
 
     public unsafe void Update(IFramework _) {
-        _camera.SpeedH = _camera.SpeedV = default;
-        var mountWhileMoving = CurrentRoute != null && CurrentWaypoint < CurrentRoute.Waypoints.Count ? CurrentRoute.Waypoints[CurrentWaypoint] : null;
-        _movement.DesiredPosition = CurrentState == State.Mounting && mountWhileMoving?.Movement == GatherRouteDB.Movement.MountNoFly ? mountWhileMoving.Position : Player.Object?.Position ?? new();
-
-        if (Paused && Service.Navmesh.IsRunning())
-            Service.Navmesh.Stop();
-
-        if (Paused && RouteDB.AutoRetainerIntegration && Service.Retainers.Finished && Service.Retainers.GetPreferredCharacter() == Player.CID) {
-            Service.AutoRetainer.SetMultiEnabled(false);
-            Paused = false;
-        }
-
-        if (!Player.Available || Player.IsCasting || Player.Mounting || Player.IsJumping || Paused || CurrentRoute == null || Service.TaskManager.IsBusy || CurrentWaypoint >= CurrentRoute.Waypoints.Count)
-            return;
-
-        CompatModule.EnsureCompatibility(RouteDB);
-
-        if (RouteDB.AutoGather && GatheringAM is { CurrentIntegrity: > 0 } && GatheredItem is { IsEnabled: true } && !Player.InGatheringAnimation) {
-            SetState(State.Gathering);
-            GatheringActions.UseNextBestAction(GatheringAM, GatheredItem);
+        if (CurrentRoute != null && !IslandGatheringPolicy.CanRun(Player.Available, Player.IsOnIsland, Player.Territory, CurrentRoute.Waypoints.Select(w => w.ZoneID))) {
+            Finish();
             return;
         }
+        if (CurrentRoute != null && !Service.Navmesh.IsEnabled) {
+            Service.ChatGui.PrintError(Localization.GetText(LocalizationKeys.Gathering.NavmeshRequired));
+            Finish();
+            return;
+        }
+        if (CurrentRoute != null && Paused) {
+            _movement.Cancel();
+            _movement.Shortcut.Cancel();
+            _movement.OffMesh.Cancel();
 
-        if (RouteDB.AutoGather && GatheringCollectableAM is { CurrentIntegrity: > 0 } && !Player.InGatheringAnimation) {
-            SetState(State.Gathering);
-            GatheringActions.UseNextBestAction(GatheringCollectableAM);
+            _movement.StopNavigation();
+            _movement.Requested = false;
+        }
+        if (CurrentRoute != null && Service.TaskManager.IsBusy && _movement.Active) {
+            _movement.Cancel();
+        }
+
+        if (!Player.Available || ((Player.IsCasting || Player.Mounting || Player.IsJumping)
+            && !_dismount.Active && !Service.Navmesh.MovementTaskBusy)
+            || Paused || CurrentRoute == null || Service.TaskManager.IsBusy || CurrentWaypoint >= CurrentRoute.Waypoints.Count) {
+            _dismount.Reset();
+            _actionGate.Reset();
+            if (Paused || !Player.IsJumping) _movement.Jump.Reset();
+            _movement.Suspend();
             return;
         }
 
-        if (AddonUtils.IsOccupied()) return; // must check after auto gathering
+        CompatModule.EnsureCompatibility(RouteDB, ensureGatherMode: Service.RareAnimalCapture?.Active != true);
+
+        if (AddonUtils.IsOccupied()) {
+            _dismount.Reset();
+            _movement.Suspend(); _movement.Jump.Reset(); _actionGate.Reset(); return;
+        }
 
         var wp = CurrentRoute.Waypoints[CurrentWaypoint];
-        var toWaypoint = wp.Position - Player.Object.Position;
-        var needToGetCloser = toWaypoint.LengthSquared() > wp.Radius * wp.Radius;
-        Pathfind = wp.Pathfind;
-
-        // check if phantom waypoints have invalid interact data (i.e. from being added outside the object table distance)
-        if (wp.IsPhantom && wp.InteractWithOID == 0) {
-            var obj = Service.ObjectTable.FirstOrDefault(o => o?.ObjectKind == ObjectKind.GatheringPoint && o.IsTargetable && o?.Position.X - CurrentRoute.Waypoints[CurrentWaypoint].InteractWithPosition.X < 5 && o?.Position.Z - CurrentRoute.Waypoints[CurrentWaypoint].InteractWithPosition.Z < 5, null);
-            if (obj != null) {
-                wp.InteractWithOID = obj.BaseId;
-                wp.InteractWithName = obj.Name.TextValue;
-                wp.InteractWithPosition = obj.Position;
-            }
-        }
-
-        var food = CurrentRoute.Food != 0 ? CurrentRoute.Food : RouteDB.GlobalFood != 0 ? RouteDB.GlobalFood : 0;
-        if (food != 0 && Player.HasFood((uint)food) && !Player.HasFoodBuff && Player.AnimationLock == 0) {
-            SetState(State.Eating);
-            Service.Log.Debug($"Eating {Item.GetRow((uint)food)?.Name}");
-            Player.EatFood(food);
+        if (!float.IsFinite(wp.Position.X) || !float.IsFinite(wp.Position.Y) || !float.IsFinite(wp.Position.Z)
+            || !float.IsFinite(wp.Radius) || wp.Radius < 0) {
+            Service.Log.Warning($"Waypoint {CurrentWaypoint + 1} has an invalid position or radius; stopping gathering.");
+            Finish();
             return;
         }
+        if (_recoveryWaypoint != CurrentWaypoint || _movement.Target != wp.Position) {
+            _dismount.Reset();
+            _movement.Begin(CurrentWaypoint, wp.Position);
+            _movement.StopNavigation();
+            _movement.Requested = false;
+            _recovery.ResetRetries();
+            _movement.Detour.Reset();
+            _movement.Jump.Reset();
+            _actionGate.Reset();
 
-        if (RouteDB.AutoRetainerIntegration && (Service.Retainers.HasSubsReady || Service.Retainers.HasRetainersReady) && Service.Retainers.GetPreferredCharacter() == Player.CID) {
-            SetState(State.WaitingForAutoRetainer);
-            Paused = true;
-            Service.Retainers.StartingCharacter = Player.CID;
-            Service.AutoRetainer.SetMultiEnabled(true);
+            _movement.Shortcut.Reset();
+            _movement.OffMesh.Reset();
+            _nextShortcutCheckAt = 0;
+            _recoveryWaypoint = CurrentWaypoint;
+        }
+        if (!_movement.Active && (_movement.Result != MovementResult.Arrived
+            || Vector3.DistanceSquared(Player.Position, wp.Position) > wp.Radius * wp.Radius))
+            _movement.Begin(CurrentWaypoint, wp.Position);
+        if (_navigationWasDiving != Player.IsDiving) {
+            _dismount.Reset();
+            _movement.Cancel();
+            _movement.Begin(CurrentWaypoint, wp.Position);
+            // Queries are owned by this plugin, so a land/water transition can cancel them now.
+            _movement.StopNavigation();
+            _movement.Requested = false;
+            _navigationWasDiving = Player.IsDiving;
+            _movement.Detour.Reset();
+            _movement.OffMesh.Reset();
+            _movement.Shortcut.Cancel();
+            _movement.Jump.Reset();
+            _movement.Stuck.Reset();
+
+        }
+        if (_dismount.Active) {
+            EnsureDismounted();
             return;
         }
-
-        if (RouteDB.TeleportBetweenZones && wp.ZoneID != default && Coordinates.HasAetheryteInZone(wp.ZoneID) && Player.Territory != wp.ZoneID) {
-            SetState(State.Teleporting);
-            Service.Log.Information($"Teleporting from [{Player.Territory}] to [{wp.ZoneID}] {Coordinates.GetNearestAetheryte(wp.ZoneID, wp.Position)}");
-            Service.TaskManager.Enqueue(() => Telepo.Instance()->Teleport(Coordinates.GetNearestAetheryte(wp.ZoneID, wp.Position), 0));
-            Service.TaskManager.Enqueue(() => Player.IsCasting);
-            Service.TaskManager.Enqueue(() => Player.Territory == wp.ZoneID);
+        var toWaypoint = wp.Position - Player.Position;
+        var needToGetCloser = !float.IsFinite(toWaypoint.LengthSquared()) || toWaypoint.LengthSquared() > wp.Radius * wp.Radius;
+        Pathfind = true;
+        if ((needToGetCloser || Service.Navmesh.MovementTaskBusy) && _movement.CheckTimeout(Environment.TickCount64)) {
+            Service.Log.Warning($"Movement to waypoint {CurrentWaypoint + 1} timed out; recovering navigation.");
+            RecoverNavigation(MovementResult.TimedOut);
             return;
         }
-
-        if (wp.InteractWithOID != default && !Player.IsOnIsland && wp.IsNode && Player.Job != wp.NodeJob) {
-            // must be done before movement or nodes will be skipped
-            SetState(State.JobSwapping);
-            Service.Log.Debug($"Changing job to {wp.NodeJob}");
-            Service.TaskManager.Enqueue(() => Player.SwitchJob(wp.NodeJob));
-            return;
-        }
-
         if (needToGetCloser) {
-            // skip current waypoint if target isn't there
-            if (wp.IsNode && Player.DistanceTo(wp.Position) < 50 && !Service.ObjectTable.Any(x => x.BaseId == wp.InteractWithOID && x.IsTargetable)) {
-                Service.Log.Debug("Current waypoint target is not targetable, moving to next waypoint");
-                if (Service.Navmesh.IsRunning())
-                    Service.Navmesh.Stop();
-                goto next;
-            }
-
-            if (Service.Navmesh.IsRunning()) {
-                if (wp.Movement == GatherRouteDB.Movement.MountNoFly && !Player.Mounted) {
-                    SetState(State.Mounting);
-                    Player.Mount();
+            _actionGate.Reset();
+            if (_movement.Jump.Active) {
+                var jumpResult = _movement.Jump.Update(Player.Position, Environment.TickCount64);
+                if (jumpResult == JumpRecoveryResult.Pending) return;
+                _movement.Stuck.Reset();
+                if (jumpResult == JumpRecoveryResult.Failed) {
+                    Service.Log.Information("Jump did not clear the obstacle; recovering navigation.");
+                    RecoverNavigation();
                     return;
                 }
-
-                SetState(State.WaitingForDestination);
-                return;
+                Service.Log.Information("Jump restored movement; continuing the current path.");
             }
-
-            if (wp.Movement != GatherRouteDB.Movement.Normal && !Player.Mounted && wp.Movement != GatherRouteDB.Movement.MountNoFly) {
-                SetState(State.Mounting);
-                Player.Mount();
-                return;
-            }
-
-            if (wp.Movement != GatherRouteDB.Movement.MountNoFly)
+            // Check throughout movement, including direct paths and detours, so an expired
+            // Isle Sprint can be renewed without waiting for another pathfinding request.
+            if (!Player.Mounted && !Player.ExclusiveFlying && Service.Navmesh.IsRunning())
                 Player.Sprint();
+            if (UpdateOffMeshMovement(wp)) return;
+            if ((_movement.Shortcut.Active || (!Service.Navmesh.MovementTaskBusy && _movement.Requested))
+                && TryGroundShortcut(wp)) return;
+            if (_movement.Detour.Active) {
+                if (!Service.Navmesh.IsReady()) { SetState(State.WaitingForNavmesh); return; }
+                SetState(State.Pathfinding);
+                var detourPath = _movement.Detour.Tick(Environment.TickCount64,
+                    p => Service.Navmesh.QueryMeshNearestPoint(p, 2, 5), Service.Navmesh.PathfindCancelable);
+                if (detourPath != null) {
+                    _movement.Follow(detourPath, NavigationUsesVolume);
+                    _movement.Requested = true;
+                    _movement.RequestedAt = Environment.TickCount64;
+                    Service.Log.Information($"Using alternative movement path to waypoint {CurrentWaypoint + 1}.");
+                }
+                else if (!_movement.Detour.Active) {
+                    Service.ChatGui.PrintError(Localization.GetText(LocalizationKeys.Gathering.NoDetourAvailable));
+                    Finish();
+                }
+                return;
+            }
+            // skip current waypoint if target isn't there
 
-            if (wp.Movement == GatherRouteDB.Movement.MountFly && Player.Mounted && !Player.InclusiveFlying) {
-                // TODO: improve, jump is not the best really...
-                SetState(State.Jumping);
-                Player.Jump();
+            if (Service.Navmesh.IsRunning()) {
+                SetState(State.WaitingForDestination);
+                if (_movement.Stuck.Update(Player.Position, wp.Position, CurrentWaypoint, Environment.TickCount64, RouteDB.StuckTimeoutSeconds,
+                    Service.Navmesh.CurrentWaypoint(), Service.Navmesh.RemainingWaypointCount())) {
+                    if (Player.InclusiveFlying) {
+                        Service.Log.Information("Volume movement stuck; recovering navigation without jumping.");
+                        RecoverNavigation();
+                    }
+                    else {
+                        _movement.Jump.Begin(Player.Position, Environment.TickCount64);
+                        Service.Log.Information("Movement stuck; trying a jump while keeping navigation active.");
+                        Player.Jump();
+                    }
+                }
                 return;
             }
 
-            if (Pathfind && Service.Navmesh.IsEnabled) {
-                if (!Service.Navmesh.IsReady() || Service.Navmesh.PathfindInProgress()) { SetState(State.WaitingForNavmesh); return; }
-                SetState(State.Moving);
-                Service.Navmesh.PathfindAndMoveTo(wp.Position, wp.Movement == GatherRouteDB.Movement.MountFly || Player.InclusiveFlying);
+            _movement.Stuck.Reset();
+            if (_movement.Requested && Service.Navmesh.IsReady() && !Service.Navmesh.PathfindInProgress()) {
+                // Allow the IPC consumer time to start its asynchronous request.
+                if (Environment.TickCount64 - _movement.RequestedAt >= 500)
+                    RecoverNavigation(Service.Navmesh.LastRequestFailure != null
+                        ? MovementResult.PathfindingFailed : MovementResult.Stuck);
+                return;
             }
-            else {
-                SetState(State.Moving);
-                _movement.DesiredPosition = wp.Position;
-                _camera.SpeedH = _camera.SpeedV = 360.Degrees();
-                _camera.DesiredAzimuth = Angle.FromDirection(toWaypoint.X, toWaypoint.Z) + 180.Degrees();
+            if (!Service.Navmesh.IsEnabled) {
+                Service.ChatGui.PrintError(Localization.GetText(LocalizationKeys.Gathering.NavmeshRequired));
+                Finish();
+                return;
+            }
+            if (!Service.Navmesh.IsReady() || Service.Navmesh.PathfindInProgress()) {
+                SetState(State.WaitingForNavmesh);
+                return;
+            }
+            SetState(State.Moving);
+            if (!_movement.Request(wp.Position, RouteDB.AllowFlight)) {
+                RecoverNavigation(MovementResult.PathfindingFailed);
+                return;
             }
 
-            if (wp.Movement == GatherRouteDB.Movement.MountNoFly && !Player.Mounted) {
-                SetState(State.Mounting);
-                Player.Mount();
-            }
-
+            _movement.Requested = true;
+            _movement.RequestedAt = Environment.TickCount64;
             return;
         }
 
+        // clib may still be mounting or landing after entering the waypoint radius.
+        // Do not cancel it just because its path has reached the target.
+        if (Service.Navmesh.MovementTaskBusy || Service.Navmesh.IsDrainingSimpleMove) {
+            SetState(State.WaitingForDestination);
+            return;
+        }
+        if (Player.Mounted && wp.InteractWithOID != 0) {
+            if (!EnsureDismounted()) return;
+        }
+        if (!_movement.Complete(Player.Position, wp.Radius, Player.ExclusiveFlying && wp.InteractWithOID != 0)) return;
+        _movement.Shortcut.Cancel();
+        _movement.OffMesh.Cancel();
+        _movement.Jump.Reset();
+        _movement.Stuck.Reset();
+        _recovery.ResetRetries();
+        _movement.Detour.Reset();
+        _movement.Requested = false;
         // force stop at destination to avoid a bug wherein you interact with the object and keep moving for a period of time
-        if (Pathfind && Service.Navmesh.IsRunning())
-            Service.Navmesh.Stop();
+        if (Pathfind)
+            _movement.StopNavigation();
 
-        if (!Player.Normal && wp.Movement == GatherRouteDB.Movement.Normal) {
-            SetState(State.Dismounting);
-            Player.Dismount();
-            return;
-        }
-
-        if (Player.ExclusiveFlying && wp.Movement == GatherRouteDB.Movement.MountNoFly) {
-            SetState(State.AdjustingPosition);
-            _movement.DesiredPosition = new Vector3(Player.Position.X, wp.Position.Y, Player.Position.Z);
-            Service.Log.Verbose($"Waypoint is MountNoFly, currently flying. Setting desired position lower.");
-            return;
+        if (wp.InteractWithOID != 0) {
+            // Stop first, then allow landing and dismount animations to settle before interacting.
+            var blocked = Player.IsJumping || Player.ExclusiveFlying || Player.IsCasting || Player.Mounting
+                || Player.AnimationLock > 0 || (!Player.Mounted && !Player.Normal && !Player.IsDiving);
+            if (!_actionGate.Ready(Player.Position, Environment.TickCount64, blocked)) {
+                SetState(State.WaitingForLanding);
+                return;
+            }
+            if (Player.Mounted || _dismount.Active) {
+                EnsureDismounted();
+                return;
+            }
         }
 
         switch (wp.Interaction) {
             case GatherRouteDB.InteractionType.Standard:
                 var interactObj = !AddonUtils.IsOccupied() ? FindObjectToInteractWith(wp) : null;
                 if (interactObj != null) {
-                    if (!Player.IsOnIsland && RouteDB.AutoGather && Player.Gp < 700) return;
-                    _interact.Exec(() => {
+                    if (RouteDB.StopOnInventoryFull && AreCurrentNodeMaterialsFull()) {
+                        StopForFullNode();
+                        return;
+                    }
+                    if (_interact.Throttle("gather-interaction", 500)) {
                         SetState(State.Interacting);
                         Service.Log.Debug("Interacting...");
                         TargetSystem.Instance()->OpenObjectInteraction(interactObj);
-                    });
+                    }
                     return;
                 }
                 break;
             case GatherRouteDB.InteractionType.StartRoute:
                 var route = RouteDB.Routes.Find(r => r.Name == wp.RouteName);
-                if (route != null) {
+                if (route is { Waypoints.Count: > 0 }) {
                     Finish();
                     Start(route, 0, true, false, route.Waypoints[0].Pathfind);
                     return;
                 }
                 break;
-            case GatherRouteDB.InteractionType.NodeScan:
-                var objs = Service.ObjectTable.Where(o => o?.ObjectKind == ObjectKind.GatheringPoint && o.IsTargetable).OrderBy(x => x.BaseId);
-                if (objs.Any()) {
-                    Service.Log.Debug($"Found {objs.Count()} GatheringPoints");
-                    TryAddObjects(wp, objs);
-                }
-                else {
-                    var markers = GetGatheringMarkers();
-                    if (markers.Count == 0) { Player.RevealNode(); return; }
-                    TryAddMarkers(wp, markers);
-                }
-                if (!wp.IsLast(CurrentRoute)) {
-                    ++CurrentWaypoint;
-                    return;
-                }
-                break;
+
         }
 
         if (Service.TaskManager.IsBusy) return; // let interactions play out
 
-        if (RouteDB.ExtractMateria && SpiritbondManager.IsSpiritbondReadyAny() && !AddonUtils.IsOccupied() && !Service.Condition[ConditionFlag.Mounted]) {
-            SetState(State.ExtractingMateria);
-            Service.Log.Debug("Extract materia task queued.");
-            Service.TaskManager.Enqueue(SpiritbondManager.ExtractMateriaTask, "ExtractMateria");
-            return;
-        }
-
-        if (RouteDB.RepairGear && RepairAssistantManager.CanRepairAny(RouteDB.RepairPercent) && !AddonUtils.IsOccupied() && !Service.Condition[ConditionFlag.Mounted]) {
-            SetState(State.RepairingGear);
-            Service.Log.Debug("Repair gear task queued.");
-            Service.TaskManager.Enqueue(RepairAssistantManager.ProcessRepair, "RepairGear");
-            return;
-        }
-
-        if (RouteDB.PurifyCollectables && PurificationManager.CanPurifyAny() && !AddonUtils.IsOccupied() && !Service.Condition[ConditionFlag.Mounted]) {
-            SetState(State.PurifyingCollectables);
-            Service.Log.Debug("Purify collectables task queued.");
-            Service.TaskManager.Enqueue(PurificationManager.PurifyAllTask, "PurifyCollectables");
-            return;
-        }
-
-    next:
         if (!ContinueToNext) {
             Finish();
             return;
         }
 
-        _recentErrors.Clear(); // Resets errors between points in case gathering is still valid but just unable to gather all items from a node (e.g maxed out on stone, but not quartz)
-
-        if (wp.WaitTimeET != default && wp.WaitTimeET != (Utils.EorzeanHour(), Utils.EorzeanMinute()).ToVec2()) return;
+        if (!Waiting && wp.WaitTimeET != default && wp.WaitTimeET != (Utils.EorzeanHour(), Utils.EorzeanMinute()).ToVec2()) return;
 
         if (!Waiting && wp.WaitTimeMs != default) {
             WaitUntil = Environment.TickCount64 + wp.WaitTimeMs;
@@ -341,25 +386,6 @@ public class GatherRouteExec : IDisposable {
         if (wp.WaitForCondition != default && !Service.Condition[wp.WaitForCondition]) return;
 
         Waiting = false;
-
-        if (wp.IsPhantom && wp.IsLast(CurrentRoute)) // phantom nodes should have two interactions: standard and nodescan. Ideally find a better way than just duplicating the function here
-        {
-            var objs = Service.ObjectTable.Where(o => o?.ObjectKind == ObjectKind.GatheringPoint && o.IsTargetable).OrderBy(x => x.BaseId);
-            if (objs.Any()) {
-                Service.Log.Debug($"Found {objs.Count()} GatheringPoints");
-                TryAddObjects(wp, objs);
-            }
-            else {
-                var markers = GetGatheringMarkers();
-                if (markers.Count == 0) { Player.RevealNode(); return; }
-                TryAddMarkers(wp, markers);
-            }
-            if (!wp.IsLast(CurrentRoute)) {
-                // we don't want phantom waypoints to continue as normal or else it would reset the route
-                ++CurrentWaypoint;
-                return;
-            }
-        }
 
         if (++CurrentWaypoint >= CurrentRoute!.Waypoints.Count) {
             if (Loop) {
@@ -378,10 +404,159 @@ public class GatherRouteExec : IDisposable {
         return false;
     }
 
+    private bool TryBeginOffMeshMovement(GatherRouteDB.Waypoint waypoint, bool navigationFailed = false) {
+        var diving = Player.IsDiving;
+        if (_movement.OffMesh.Attempted || (NavigationUsesVolume && !diving) || Player.ExclusiveFlying
+            || (diving && !navigationFailed) || _dismount.Active
+            || !Service.Navmesh.IsReady() || Service.Navmesh.PathfindInProgress())
+            return false;
+        var origin = Player.Position;
+        // Ground polygons do not determine whether underwater movement is possible.
+        // Underwater direct movement is tried only after a volume path has failed or stalled.
+        bool? startOnMesh = diving ? null : Service.Navmesh.IsPointOnMesh(origin);
+        bool? targetOnMesh = diving ? null : Service.Navmesh.IsPointOnMesh(waypoint.Position);
+        if (startOnMesh == true && targetOnMesh == true)
+            return false;
+
+        _movement.StopNavigation();
+        _movement.Shortcut.Cancel();
+        _movement.Detour.Reset();
+        _movement.Requested = false;
+        var now = Environment.TickCount64;
+        // Bound each attempt even when normal stuck detection is disabled.
+        var stallSeconds = RouteDB.StuckTimeoutSeconds > 0 ? Math.Clamp(RouteDB.StuckTimeoutSeconds, 1, 30) : 3;
+        _movement.OffMesh.Begin(now, Player.DistanceTo(waypoint.Position), 30000, stallSeconds * 1000);
+        _offMeshUsesVolume = diving;
+        _nextOffMeshMoveAt = 0;
+        SetState(State.Moving);
+        return true;
+    }
+
+    private bool UpdateOffMeshMovement(GatherRouteDB.Waypoint waypoint) {
+        if (!_movement.OffMesh.Active)
+            return false;
+        if (_offMeshUsesVolume != Player.IsDiving || Player.ExclusiveFlying) {
+            _movement.OffMesh.Cancel();
+            _movement.StopNavigation();
+            return false;
+        }
+        var now = Environment.TickCount64;
+        var action = _movement.OffMesh.Update(now, Player.DistanceTo(waypoint.Position), !Player.IsDiving && !Player.Mounted && !Player.IsJumping);
+        if (action == GroundShortcutAction.Fallback) {
+            _movement.StopNavigation();
+            Service.Log.Warning($"[OffMeshMovement] waypoint={CurrentWaypoint + 1}; no progress or time limit, returning to navigation recovery.");
+            RecoverNavigation();
+            return true;
+        }
+        if (action == GroundShortcutAction.Jump) {
+            Player.Jump();
+        }
+        if (!Service.Navmesh.IsRunning() && now >= _nextOffMeshMoveAt) {
+            // Path.MoveTo follows coordinates directly; underwater movement needs vertical control.
+            _movement.Follow([waypoint.Position], _offMeshUsesVolume);
+            _nextOffMeshMoveAt = now + 1000;
+        }
+        SetState(State.Moving);
+        return true;
+    }
+
+    private bool TryGroundShortcut(GatherRouteDB.Waypoint waypoint) {
+        if (!RouteDB.GroundShortcuts || Player.InclusiveFlying
+            || _dismount.Active || _movement.Detour.Active || _recovery.Retries > 0) {
+            if (_movement.Shortcut.Active) {
+                _movement.Shortcut.Cancel();
+                _movement.StopNavigation();
+                _movement.Requested = false;
+            }
+            return false;
+        }
+        var now = Environment.TickCount64;
+        var distance = Player.DistanceTo(waypoint.Position);
+        if (!_movement.Shortcut.Active) {
+            if (_movement.Shortcut.Attempted || Service.Navmesh.PathfindInProgress() || now < _nextShortcutCheckAt) return false;
+            _nextShortcutCheckAt = now + 500;
+            if (!GroundShortcut.CanTraverse(Player.Position, waypoint.Position, GroundCollision.ClearBody, GroundCollision.FloorBelow)) return false;
+            _movement.Shortcut.Begin(now, distance);
+            _movement.StopNavigation();
+            _movement.Requested = false;
+            _nextShortcutMoveAt = now;
+            Service.Log.Debug($"[GroundShortcut] trying direct movement to waypoint {CurrentWaypoint + 1}, distance={distance:F2}");
+        }
+        var action = _movement.Shortcut.Update(now, distance, !Player.Mounted && !Player.IsJumping);
+        if (action == GroundShortcutAction.Fallback) {
+            _movement.StopNavigation();
+            _movement.Requested = false;
+            Service.Log.Information($"[GroundShortcut] no progress or time limit; using vnavmesh for waypoint {CurrentWaypoint + 1}");
+            return false;
+        }
+        if (action == GroundShortcutAction.Jump) {
+            Player.Jump();
+            Service.Log.Debug("[GroundShortcut] trying a jump while moving");
+        }
+        if (!Service.Navmesh.IsRunning() && now >= _nextShortcutMoveAt) {
+            _movement.Follow([waypoint.Position], false);
+            _nextShortcutMoveAt = now + 1000;
+        }
+        SetState(State.Moving);
+        return true;
+    }
+
+    private bool EnsureDismounted() {
+        _movement.Suspend();
+        SetState(State.Dismounting);
+        var now = Environment.TickCount64;
+        var ready = _dismount.Active || _actionGate.Ready(Player.Position, now,
+            Player.IsJumping || Player.IsCasting || Player.Mounting || Player.AnimationLock > 0);
+        if (!_dismount.Active) {
+            _movement.StopNavigation();
+            }
+        if (Service.Navmesh.IsDrainingSimpleMove) ready = false;
+        var result = _dismount.Update(now, Player.Mounted, ready, RouteDB.StuckMaxRetries,
+            Player.ExclusiveFlying ? 60000 : 8000);
+        if (result == DismountResult.Pending) return false;
+        _actionGate.Reset();
+        if (result == DismountResult.Dismounted) {
+            return true;
+        }
+        Service.Log.Warning($"clib dismount failed after {_dismount.Attempts} attempt(s): {_dismount.Failure}");
+        Service.ChatGui.PrintError(Localization.GetText(LocalizationKeys.Gathering.DismountFailed));
+        Finish();
+        return false;
+    }
+
+    private void RecoverNavigation(MovementResult failure = MovementResult.Stuck) {
+        _movement.Fail(failure);
+        _movement.RestartAttempt();
+        _movement.OffMesh.Cancel();
+        _movement.Shortcut.Cancel();
+        _movement.Jump.Reset();
+        _movement.Requested = false;
+        _movement.StopNavigation();
+        _movement.Stuck.Reset();
+        if (CurrentRoute != null && TryBeginOffMeshMovement(CurrentRoute.Waypoints[CurrentWaypoint], navigationFailed: true))
+            return;
+        if (_recovery.TryRetry(RouteDB.StuckMaxRetries)) {
+            Service.Log.Information($"Recalculating navigation to waypoint {CurrentWaypoint + 1} ({failure}), retry {_recovery.Retries}/{RouteDB.StuckMaxRetries}.");
+            SetState(State.Pathfinding);
+            return;
+        }
+
+        var waypoint = CurrentRoute!.Waypoints[CurrentWaypoint];
+        var fly = NavigationUsesVolume;
+        if (!_movement.Detour.Initialized)
+            _movement.Detour.Begin(Player.Position, waypoint.Position, fly);
+        else
+            _movement.Detour.Resume(Player.Position);
+        Service.ChatGui.Print(Localization.GetText(LocalizationKeys.Gathering.TryingDetour));
+        SetState(State.Pathfinding);
+    }
+
     private void SetState(State state) {
+        if (state != State.WaitingForDestination)
+            _movement.Stuck.Reset();
         if (state != CurrentState) {
             CurrentState = state;
-            Service.Log.Information($"State: {CurrentState}");
+            Service.Log.Debug($"State: {CurrentState}");
         }
     }
 
@@ -395,86 +570,56 @@ public class GatherRouteExec : IDisposable {
         return null;
     }
 
-    private void TryAddObjects(GatherRouteDB.Waypoint wp, IEnumerable<IGameObject> nodes) {
-        List<GatherRouteDB.Waypoint>? waypoints = [];
-        waypoints = [.. nodes.Select(obj => new GatherRouteDB.Waypoint {
-            IsPhantom = true,
-            Position = Service.Condition[ConditionFlag.Diving] ? obj.Position : Service.Navmesh.QueryMeshPointOnFloor(obj.Position, false, 5) ?? obj.Position,
-            ZoneID = Service.ClientState.TerritoryType,
-            Radius = RouteDB.DefaultWaypointRadius,
-            InteractWithName = obj.Name.TextValue,
-            InteractWithOID = obj.BaseId,
-            InteractWithPosition = obj.Position,
-            Interaction = GatherRouteDB.InteractionType.Standard,
-            Movement = Player.InclusiveFlying ? GatherRouteDB.Movement.MountFly : GatherRouteDB.Movement.Normal
-        })];
-
-        if (waypoints.Count > 0)
-            wp.AddWaypointsAfter(CurrentRoute!, waypoints);
-    }
-
-    private void TryAddMarkers(GatherRouteDB.Waypoint wp, List<(MiniMapGatheringMarker Marker, Vector3 Position, float DistanceToLast, IGameObject? Node)> markers) {
-        List<GatherRouteDB.Waypoint>? waypoints = [];
-        waypoints = [.. markers.Select(marker => new GatherRouteDB.Waypoint {
-            IsPhantom = true,
-            Position = Service.Condition[ConditionFlag.Diving] ? marker.Position : Service.Navmesh.QueryMeshPointOnFloor(marker.Position, false, 5) ?? marker.Position,
-            ZoneID = Service.ClientState.TerritoryType,
-            Radius = RouteDB.DefaultWaypointRadius,
-            InteractWithName = marker.Node?.Name.TextValue ?? "",
-            InteractWithOID = marker.Node?.BaseId ?? 0,
-            InteractWithPosition = marker.Node?.Position ?? marker.Position,
-            Interaction = GatherRouteDB.InteractionType.Standard,
-            Movement = Service.Condition[ConditionFlag.Diving] || marker.DistanceToLast > 30 ? GatherRouteDB.Movement.MountFly : GatherRouteDB.Movement.Normal
-        }).OrderBy(x => Vector3.Distance(Player.Position, x.Position))];
-
-        if (waypoints.Count > 0)
-            wp.AddWaypointsAfter(CurrentRoute!, waypoints);
-    }
-
-    private unsafe List<(MiniMapGatheringMarker Marker, Vector3 Position, float DistanceToLast, IGameObject? Node)> GetGatheringMarkers()
-        => [.. AgentMap.Instance()->MiniMapGatheringMarkers.ToArray()
-            .Where(x => x.MapMarker.IconId != 0)
-            .Select((marker, index) => {
-                var pos = new Vector3(marker.MapMarker.X / 16, Player.Position.Y, marker.MapMarker.Y / 16);
-                var dist = index > 0 ? Vector3.Distance(Service.ObjectTable.ElementAt(index - 1).Position, pos) : 0;
-                var obj = Service.ObjectTable.FirstOrDefault(o => o?.ObjectKind == ObjectKind.GatheringPoint && o.IsTargetable && o?.Position.X - CurrentRoute!.Waypoints[CurrentWaypoint].InteractWithPosition.X < 5 && o?.Position.Z - CurrentRoute.Waypoints[CurrentWaypoint].InteractWithPosition.Z < 5, null);
-                Service.Log.Debug($"Found {nameof(MiniMapGatheringMarker)} @ {pos} {(obj != null ? $"and matching object [{obj.BaseId}] {obj.Name.TextValue} @ {obj.Position}" : string.Empty)}");
-                return (Marker: marker, Position: obj != null ? obj.Position : pos, DistanceToLast: dist, Node: obj);
-            })];
     #endregion
 
-    #region Error Checking
-    private void CheckToDisable(ref SeString message, ref bool isHandled) {
-        if (!RouteDB.DisableOnErrors) return;
-        Service.Log.Verbose($"ErrorToast fired with string: {message}");
-        RecordError();
-        if (TooManyRecentErrors()) {
-            Service.Log.Debug("Toast error threshold reached. Stopping route.");
-            Finish();
+    private unsafe bool AreCurrentNodeMaterialsFull() {
+        if (CurrentRoute == null || CurrentWaypoint < 0 || CurrentWaypoint >= CurrentRoute.Waypoints.Count)
+            return false;
+        var nodeId = CurrentRoute.Waypoints[CurrentWaypoint].InteractWithOID;
+        if (!IslandNodeMaterials.ByObjectId.TryGetValue(nodeId, out var materials))
+            return false;
+        var manager = MJIManager.Instance();
+        if (manager == null || !manager->IsPlayerInSanctuary)
+            return false;
+        // The game's unlock state includes rank progression and the tools actually crafted.
+        return NodeInventoryPolicy.AllAvailableMaterialsFull(materials,
+            item => !MJIManager.Instance()->IsItemLocked(item), Utils.NumItems,
+            item => Item.GetRow(item)?.StackSize ?? 0);
+    }
+
+    private void StopForFullNode() {
+        Service.Log.Information("All currently unlocked materials at the current gathering node are at capacity; stopping.");
+        Finish();
+        Service.ChatGui.Print(Localization.GetText(LocalizationKeys.Gathering.NodeMaterialsFull));
+    }
+
+    private bool IsInventoryFullError(string message) {
+        if (InventoryFullError.Matches(message)) return true;
+        // Resolve the game's localized text using capacity-error rows from its English sheet.
+        _localizedInventoryFullMessages ??= LogMessage.Get(Dalamud.Game.ClientLanguage.English)
+            .Where(row => InventoryFullError.Matches(row.Text.ExtractText()))
+            .Select(row => row.WithLanguage(Service.ClientState.ClientLanguage).Text.ExtractText().Trim())
+            .Where(text => text.Length > 0)
+            .ToHashSet(StringComparer.Ordinal);
+        return _localizedInventoryFullMessages.Contains(message.Trim());
+    }
+
+    private void OnGatheringError(ref SeString message, ref bool isHandled) {
+        if (CurrentRoute == null || Paused || !Player.IsOnIsland
+            || CurrentState != State.Interacting)
+            return;
+
+        var error = message.TextValue;
+        if (Player.IsJumping || GatheringActionGate.IsTransientJumpError(error)) {
+            _actionGate.Reset();
+            _movement.Stuck.Reset();
+            SetState(State.WaitingForLanding);
+            Service.Log.Debug($"Waiting for landing before retrying interaction: {error}");
+            return;
         }
+        if (!RouteDB.StopOnInventoryFull || !IsInventoryFullError(error))
+            return;
+        if (AreCurrentNodeMaterialsFull())
+            StopForFullNode();
     }
-
-    private static readonly uint[] logErrors = [3570, 3574, 3575, 3584, 3589]; // various unable to spearfish errors
-    private void CheckToDisable(XivChatType type, int timestamp, ref SeString sender, ref SeString message, ref bool isHandled) {
-        if (!RouteDB.DisableOnErrors || type != XivChatType.ErrorMessage) return;
-
-        Service.Log.Verbose($"ErrorMessage fired with string: {message}");
-        var msg = message.TextValue;
-        if (logErrors.Any(x => msg == LogMessage.GetRow(x)!.Value.Text.ExtractText()))
-            RecordError();
-        if (TooManyRecentErrors()) {
-            Service.Log.Debug("Chat error threshold reached. Stopping route.");
-            Finish();
-        }
-    }
-
-    private void RecordError() {
-        _recentErrors.Enqueue(Environment.TickCount64);
-        while (_recentErrors.Count > MaxRecentErrors)
-            _recentErrors.Dequeue();
-    }
-
-    private bool TooManyRecentErrors()
-        => _recentErrors.Count >= MaxRecentErrors && _recentErrors.All(x => x > Environment.TickCount64 - 30_000);
-    #endregion
 }

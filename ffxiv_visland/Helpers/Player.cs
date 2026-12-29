@@ -1,4 +1,5 @@
 using Dalamud.Game.ClientState.Conditions;
+using ECommons.Throttlers;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Game.ClientState.Statuses;
 using FFXIVClientStructs.FFXIV.Client.Game;
@@ -24,17 +25,16 @@ public static unsafe class Player {
     public static uint Territory => Service.ClientState.TerritoryType;
     public static bool Mounted => Service.Condition[ConditionFlag.Mounted];
     public static bool Mounting => Service.Condition[ConditionFlag.Mounting];
-    public static bool IsJumping => Service.Condition[ConditionFlag.Jumping];
+    public static bool IsJumping => Service.Condition[ConditionFlag.Jumping] || Service.Condition[ConditionFlag.Jumping61];
     public static bool IsCasting => Service.Condition[ConditionFlag.Casting];
     public static IEnumerable<IStatus> Status => Service.ObjectTable.LocalPlayer?.StatusList is { } list ? list : [];
     public static bool Normal => Service.Condition[ConditionFlag.NormalConditions];
     public static bool ExclusiveFlying => Service.Condition[ConditionFlag.InFlight];
-    public static bool InclusiveFlying => Service.Condition[ConditionFlag.InFlight] || Service.Condition[ConditionFlag.Diving];
+    public static bool IsDiving => Service.Condition[ConditionFlag.Diving];
+    public static bool InclusiveFlying => ExclusiveFlying || IsDiving;
     public static bool InWater => Service.Condition[ConditionFlag.Swimming] || Service.Condition[ConditionFlag.Diving];
-    public static float SprintCD => Status.FirstOrDefault(s => s.StatusId == 50)?.RemainingTime ?? 0;
+    public static float SprintRemainingTime => Status.FirstOrDefault(s => s.StatusId == 50)?.RemainingTime ?? 0;
     public static bool StellarSprinting => Status.Any(x => x.StatusId == 4398);
-    public static bool HasFoodBuff => Status.Any(x => x.StatusId == 48);
-    public static float FoodCD => Status.FirstOrDefault(s => s.StatusId == 48)?.RemainingTime ?? 0;
     public static float AnimationLock => ActionManager.Instance()->AnimationLock;
     public static bool InGatheringAnimation => Service.Condition[ConditionFlag.ExecutingGatheringAction];
     public static uint Gp => Service.ObjectTable.LocalPlayer?.CurrentGp ?? 0;
@@ -45,26 +45,33 @@ public static unsafe class Player {
 
     public static float DistanceTo(Vector3 pos) => Object == null ? float.MaxValue : Vector3.Distance(Object.Position, pos);
 
-    public static void EatFood(int id) {
-        if (InventoryManager.Instance()->GetInventoryItemCount((uint)id) > 0)
-            _action.Exec(() => AgentInventoryContext.Instance()->UseItem((uint)id));
-        else if (InventoryManager.Instance()->GetInventoryItemCount((uint)id, true) > 0)
-            _action.Exec(() => AgentInventoryContext.Instance()->UseItem((uint)id + 1_000_000));
+    public static bool IsMountUnlocked(uint id) => id != 0 && PlayerState.Instance()->IsMountUnlocked(id);
+    public static void Mount(uint id = 0) {
+        if (IsMountUnlocked(id))
+            ExecuteActionSafe(ActionType.Mount, id);
+        else
+            ExecuteActionSafe(ActionType.GeneralAction, 24);
     }
-
-    public static void Mount() => ExecuteActionSafe(ActionType.GeneralAction, 24);
     public static void Dismount() => ExecuteActionSafe(ActionType.GeneralAction, 23);
     public static void Jump() => ExecuteActionSafe(ActionType.GeneralAction, 2);
 
     public static void Sprint() {
-        if (Mounted || StellarSprinting) return;
-        if (IsOnIsland && SprintCD < 5)
-            ExecuteActionSafe(ActionType.Action, 31314);
-        if (!IsOnIsland && SprintCD == 0)
-            ExecuteActionSafe(ActionType.GeneralAction, 4);
+        if (!Available || Mounted || Mounting || IsCasting || IsJumping || ExclusiveFlying
+            || InGatheringAnimation || AnimationLock > 0 || SprintRemainingTime > 0 || StellarSprinting)
+            return;
+        // Isle Sprint upgrades the permanent jogging effect after its 20-second sprint expires.
+        // Check the action's actual availability rather than treating buff duration as cooldown.
+        var onIsland = IsOnIsland;
+        // Isle Sprint is also considered while swimming/diving; the game determines availability.
+        if (InWater && !onIsland) return;
+        var actionType = onIsland ? ActionType.Action : ActionType.GeneralAction;
+        var actionId = onIsland ? 31314u : 4u;
+        if (_sprint.Throttle("sprint", 1000)) {
+            var manager = ActionManager.Instance();
+            if (manager != null && manager->GetActionStatus(actionType, actionId) == 0)
+                manager->UseAction(actionType, actionId);
+        }
     }
-
-    public static void RevealNode() => ExecuteActionSafe(ActionType.Action, visland.Gathering.GatheringActions.GetCurrentSurveyAbility());
 
     public static bool SwitchJob(uint classJobId) {
         if (Job == classJobId) return true;
@@ -81,11 +88,11 @@ public static unsafe class Player {
 
     public static int JobLevel(uint classJobId) => Service.PlayerState.GetClassJobLevel(ClassJob.GetRow(classJobId)!.Value);
 
-    public static bool HasFood(uint foodId)
-        => InventoryManager.Instance()->GetInventoryItemCount(foodId) > 0 || InventoryManager.Instance()->GetInventoryItemCount(foodId, true) > 0;
+    private static void ExecuteActionSafe(ActionType type, uint id, uint extraParam = 0) {
+        if (_action.Throttle("action", 500))
+            ActionManager.Instance()->UseAction(type, id, extraParam: extraParam);
+    }
 
-    private static void ExecuteActionSafe(ActionType type, uint id, uint extraParam = 0)
-        => _action.Exec(() => ActionManager.Instance()->UseAction(type, id, extraParam: extraParam));
-
-    private static readonly Throttle _action = new();
+    private static readonly EzThrottler<string> _action = new();
+    private static readonly EzThrottler<string> _sprint = new();
 }

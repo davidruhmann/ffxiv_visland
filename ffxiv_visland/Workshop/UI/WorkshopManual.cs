@@ -1,4 +1,4 @@
-﻿using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using Dalamud.Bindings.ImGui;
 using Lumina.Excel.Sheets;
 using System;
@@ -12,7 +12,7 @@ public class WorkshopManual {
     private string _filter = "";
 
     public void Draw() {
-        ImGui.InputText("Filter", ref _filter, 256);
+        ImGui.InputText(Localization.GetLabel(LocalizationKeys.Common.Filter, "Filter"), ref _filter, 256);
         var sheetCraft = MJICraftworksObject.Get();
         foreach (var row in sheetCraft) {
             var name = row.Item.Value.Name.ToString() ?? "";
@@ -22,7 +22,7 @@ public class WorkshopManual {
         }
 
         ImGui.Separator();
-        ImGui.TextUnformatted("Recent items:");
+        ImGui.TextUnformatted(Localization.GetText(LocalizationKeys.Workshop.RecentItems));
         foreach (var i in _recents.ToArray()) // copy, since we might modify it...
         {
             DrawRowCraft(sheetCraft.GetRow(i)!, true);
@@ -30,6 +30,8 @@ public class WorkshopManual {
     }
 
     private void DrawRowCraft(MJICraftworksObject row, bool fromRecent) {
+        if (!WorkshopUtils.IsRecipeUnlocked(row))
+            return;
         var name = row.Item.Value.Name.ToString() ?? "???";
         ImGui.PushID((int)row.RowId * 2 + (fromRecent ? 1 : 0));
         if (ImGui.Button("+1"))
@@ -55,7 +57,9 @@ public class WorkshopManual {
     }
 
     private void AddToSchedule(MJICraftworksObject row, int workshopIndices) {
-        for (var i = 0; i < 4; ++i)
+        if (!WorkshopUtils.IsRecipeUnlocked(row))
+            return;
+        for (var i = 0; i < WorkshopUtils.GetMaxWorkshops(); ++i)
             if ((workshopIndices & 1 << i) != 0)
                 AddToScheduleSingle(row, i);
         WorkshopUtils.ResetCurrentCycleToRefreshUI();
@@ -64,7 +68,11 @@ public class WorkshopManual {
     }
 
     private unsafe void AddToScheduleSingle(MJICraftworksObject row, int workshopIndex) {
-        var agentData = AgentMJICraftSchedule.Instance()->Data;
+        if (workshopIndex < 0 || workshopIndex >= WorkshopUtils.GetMaxWorkshops() || workshopIndex >= 4)
+            return;
+        var agent = AgentMJICraftSchedule.Instance();
+        if (agent == null || agent->Data == null) return;
+        var agentData = agent->Data;
         var slotMask = (1u << row.CraftingTime) - 1;
         var startingCycle = 0;
         var maxCycle = 24 - row.CraftingTime;
