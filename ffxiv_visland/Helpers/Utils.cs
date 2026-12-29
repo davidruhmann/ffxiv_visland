@@ -1,4 +1,4 @@
-using ECommons.ImGuiMethods;
+using Dalamud.Interface.Components;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using FFXIVClientStructs.FFXIV.Client.Game;
@@ -21,6 +21,18 @@ using System.Text;
 namespace visland.Helpers;
 
 public static unsafe class Utils {
+    public static bool TryGetReadyAddon(string name, out AtkUnitBase* addon) {
+        addon = (AtkUnitBase*)Service.GameGui.GetAddonByName(name).Address;
+        return addon != null && addon->IsVisible && addon->UldManager.LoadedState == AtkLoadState.Loaded && addon->IsFullyLoaded();
+    }
+
+    public static void FireCallback(AtkUnitBase* addon, bool updateState, params ReadOnlySpan<int> args) {
+        var values = stackalloc AtkValue[args.Length];
+        for (var i = 0; i < args.Length; i++)
+            values[i] = new AtkValue { Type = AtkValueType.Int, Int = args[i] };
+        addon->FireCallback((uint)args.Length, values, updateState);
+    }
+
     public static Vector4 ConvertToVector4(uint color) {
         var r = (byte)(color >> 24);
         var g = (byte)(color >> 16);
@@ -173,7 +185,7 @@ public static unsafe class Utils {
     }
 
     public static bool EditNumberField(string labelBefore, float fieldWidth, ref int refValue, string labelAfter = "", string helpText = "") {
-        ImGuiEx.TextV(labelBefore);
+        ImGui.TextV(labelBefore);
 
         ImGui.SameLine();
 
@@ -183,11 +195,11 @@ public static unsafe class Utils {
 
         if (labelAfter != string.Empty) {
             ImGui.SameLine();
-            ImGuiEx.TextV(labelAfter);
+            ImGui.TextV(labelAfter);
         }
 
         if (helpText != string.Empty)
-            ImGuiEx.HelpMarker(Localization.GetText(helpText));
+            ImGuiComponents.HelpMarker(Localization.GetText(helpText));
 
         return clicked;
     }

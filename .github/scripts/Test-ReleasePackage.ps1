@@ -22,21 +22,8 @@ try {
     if ($null -eq $manifestEntry -or $null -eq $assemblyEntry -or $assemblyEntry.Length -eq 0) {
         throw 'Release archive must contain visland.dll and visland.json at its root.'
     }
-    $ecommonsEntry = $archive.GetEntry('ECommons.dll')
-    if ($null -eq $ecommonsEntry -or $ecommonsEntry.Length -eq 0) {
-        throw 'Release archive must contain the ECommons dependency.'
-    }
-    $dependencyStream = $ecommonsEntry.Open()
-    $builtDependencyStream = [System.IO.File]::OpenRead((Join-Path $outputDirectory 'ECommons.dll'))
-    try {
-        $dependencyHash = (Get-FileHash -InputStream $dependencyStream -Algorithm SHA256).Hash
-        $builtDependencyHash = (Get-FileHash -InputStream $builtDependencyStream -Algorithm SHA256).Hash
-        if ($dependencyHash -cne $builtDependencyHash) {
-            throw 'Release archive contains an outdated ECommons dependency.'
-        }
-    } finally {
-        $dependencyStream.Dispose()
-        $builtDependencyStream.Dispose()
+    if ($archive.GetEntry('ECommons.dll')) {
+        throw 'Release archive contains a stale ECommons dependency.'
     }
     # clib uses these assemblies even when its optional sheet manager is not enabled.
     foreach ($dependencyName in @('clib.dll', 'AllaganLib.GameSheets.dll', 'AllaganLib.Shared.dll', 'LuminaSupplemental.Excel.dll')) {

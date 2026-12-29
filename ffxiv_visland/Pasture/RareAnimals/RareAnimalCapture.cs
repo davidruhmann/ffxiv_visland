@@ -4,8 +4,6 @@ using System.Linq;
 using System.Numerics;
 using Dalamud.Plugin.Services;
 using Dalamud.Game.ClientState.Objects.Types;
-using ECommons;
-using ECommons.Automation;
 using FFXIVClientStructs.FFXIV.Client.Game.Control;
 using FFXIVClientStructs.FFXIV.Client.Game.MJI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
@@ -62,7 +60,7 @@ internal sealed unsafe class RareAnimalCapture : IDisposable {
     }
 
     private bool StartCore(RareAnimal animal) {
-        if (Active || Service.RouteExec.CurrentRoute != null || Service.TaskManager.IsBusy) return Reject(R.Busy);
+        if (Active || Service.RouteExec.CurrentRoute != null || Workshop.WorkshopOCImport.IsBusy) return Reject(R.Busy);
         var snapshot = AnimalPastureSnapshot.Read();
         if (!snapshot.Known) return Reject(R.IslandOnly);
         var makeshift = AnimalCaptureTools.Count(animal.ToolPouchId);
@@ -150,7 +148,7 @@ internal sealed unsafe class RareAnimalCapture : IDisposable {
         // Full pastures can still capture animals. Let the player handle the game's replacement dialog.
         if (agent != null && agent->IsAgentActive() && agent->DuringCapture) { Stop(R.PastureSelectionRequired); return; }
         if (now - _started >= 180000) { Stop(R.TimedOut); return; }
-        if (Service.TaskManager.IsBusy) { Stop(R.Busy); return; }
+        if (Workshop.WorkshopOCImport.IsBusy) { Stop(R.Busy); return; }
         if (Service.RouteExec.CurrentRoute is { } route) {
             if (!ReferenceEquals(route, _route)) Stop(R.Cancelled);
             return;
@@ -183,14 +181,12 @@ internal sealed unsafe class RareAnimalCapture : IDisposable {
             }
             ++_modeSwitchAttempts;
             Service.Log.Information($"Rare animal capture mode switch: attempt={_modeSwitchAttempts}, currentMode={manager->CurrentMode}, menuRequested={_modeMenuOpened}");
-            if (!_modeMenuOpened && GenericHelpers.TryGetAddonByName<AtkUnitBase>("MJIHud", out var hud)
-                && GenericHelpers.IsAddonReady(hud)) {
-                Callback.Fire(hud, false, 11, 0);
+            if (!_modeMenuOpened && Utils.TryGetReadyAddon("MJIHud", out var hud)) {
+                Utils.FireCallback(hud, false, 11, 0);
                 _modeMenuOpened = true;
                 Service.Log.Information("Rare animal capture: requested island mode menu");
             }
-            else if (_modeMenuOpened && GenericHelpers.TryGetAddonByName<AtkUnitBase>("ContextIconMenu", out var menu)
-                && GenericHelpers.IsAddonReady(menu)) {
+            else if (_modeMenuOpened && Utils.TryGetReadyAddon("ContextIconMenu", out var menu)) {
                 if (IslandModeMenu.SelectCapture(menu))
                     Service.Log.Information("Rare animal capture: clicked Capture in island mode menu; waiting for mode confirmation");
             }
@@ -251,15 +247,13 @@ internal sealed unsafe class RareAnimalCapture : IDisposable {
         }
         ++_toolSwitchAttempts;
         Service.Log.Information($"Rare animal capture tool switch: attempt={_toolSwitchAttempts}, selected={selected}, desiredPouch={desired}");
-        if (!_toolMenuOpened && GenericHelpers.TryGetAddonByName<AtkUnitBase>("MJIHud", out var hud)
-            && GenericHelpers.IsAddonReady(hud)) {
+        if (!_toolMenuOpened && Utils.TryGetReadyAddon("MJIHud", out var hud)) {
             // MJIHud's tool button emits callback 12. Callback 11 always opens the mode menu.
-            Callback.Fire(hud, false, 12);
+            Utils.FireCallback(hud, false, 12);
             _toolMenuOpened = true;
             Service.Log.Information("Rare animal capture: requested capture tool menu");
         }
-        else if (_toolMenuOpened && GenericHelpers.TryGetAddonByName<AtkUnitBase>("ContextIconMenu", out var toolMenu)
-            && GenericHelpers.IsAddonReady(toolMenu)) IslandModeMenu.SelectTool(toolMenu, desired);
+        else if (_toolMenuOpened && Utils.TryGetReadyAddon("ContextIconMenu", out var toolMenu)) IslandModeMenu.SelectTool(toolMenu, desired);
         else if (_toolMenuOpened) _toolMenuOpened = false;
         _nextActionAt = now + 1000;
         _lostSince = 0;

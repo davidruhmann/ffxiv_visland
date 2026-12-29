@@ -1,4 +1,4 @@
-using ECommons.ImGuiMethods;
+using Dalamud.Interface.Components;
 using Dalamud.Game;
 using Dalamud.Interface.Textures;
 using Dalamud.Interface.Utility.Raii;
@@ -27,11 +27,29 @@ public unsafe class WorkshopOCImport {
     private int _loadedSeason;
     private bool _loadedNextWeek;
     private NextWeekFavourPlanner.Plan? _nextWeekPlan;
-    private IEnumerator<bool>? _nextWeekOperation;
-    private long _nextWeekOperationDeadline;
+    private IEnumerator<bool>? _operation;
+    private long _operationDeadline;
     private long _nextWeekPlanWeek;
     private string? _nextWeekStatus;
     private bool _applyingNextWeekPlan;
+    private bool _waitingForFavours;
+    private bool _silent;
+    internal static bool IsBusy { get; private set; }
+
+    private void WithFavours(System.Action action, bool silent = false) {
+        StartOperation(WaitForFavours(action));
+        _waitingForFavours = true;
+        _silent = silent;
+    }
+
+    private IEnumerable<bool> WaitForFavours(System.Action action) {
+        if (!_favourReader.DemandAndFavoursReady()) {
+            WorkshopUtils.RequestDemandFavours();
+            while (!_favourReader.DemandAndFavoursReady())
+                yield return false;
+        }
+        action();
+    }
 
     public WorkshopOCImport() {
         _config = Service.Config.Get<WorkshopConfig>();
@@ -43,20 +61,26 @@ public unsafe class WorkshopOCImport {
     }
 
     public void Update(bool agendaOpen) {
-        if (_nextWeekOperation == null)
+        if (_operation == null)
             return;
         if (!agendaOpen) {
-            CancelNextWeekOperation();
-            _nextWeekStatus = Localization.GetText(LocalizationKeys.NextWeek.WorkshopClosed);
+            if (!_waitingForFavours)
+                _nextWeekStatus = Localization.GetText(LocalizationKeys.NextWeek.WorkshopClosed);
+            CancelOperation();
             return;
         }
         try {
-            if (Environment.TickCount64 >= _nextWeekOperationDeadline)
-                throw new InvalidOperationException(_applyingNextWeekPlan
+            if (Environment.TickCount64 >= _operationDeadline)
+                throw new InvalidOperationException(_waitingForFavours
+                    ? Localization.GetText(LocalizationKeys.Common.OperationTimedOut)
+                    : _applyingNextWeekPlan
                     ? Localization.GetText(LocalizationKeys.NextWeek.CheckTimeout)
                     : Localization.GetText(LocalizationKeys.NextWeek.ReadTimeout));
-            if (_nextWeekOperation.MoveNext())
+            if (_operation.MoveNext())
                 return;
+        }
+        catch (Exception ex) when (_waitingForFavours) {
+            ReportError(ex.Message, _silent);
         }
         catch (InvalidOperationException ex) {
             _nextWeekStatus = ex.Message;
@@ -66,16 +90,18 @@ public unsafe class WorkshopOCImport {
             _nextWeekStatus = ex.Message;
             Service.Log.Error(ex, "Unexpected error in next-week favour operation");
         }
-        CancelNextWeekOperation();
+        CancelOperation();
     }
 
-    public void CancelNextWeekOperation() {
-        _nextWeekOperation?.Dispose();
-        _nextWeekOperation = null;
+    public void CancelOperation() {
+        IsBusy = false;
+        _waitingForFavours = false;
+        _operation?.Dispose();
+        _operation = null;
     }
 
     public void Draw() {
-        using var globalDisable = ImRaii.Disabled(Service.TaskManager.IsBusy || _nextWeekOperation != null);
+        using var globalDisable = ImRaii.Disabled(IsBusy);
 
         var thisSeason = _seasonDB.CurrentSeason(false);
         var nextSeason = _seasonDB.CurrentSeason(true);
@@ -88,11 +114,11 @@ public unsafe class WorkshopOCImport {
         ImGui.SameLine();
         if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Workshop.LoadNextWeek, "Load Next Week")))
             LoadSeasonRecs(true);
-        ImGuiEx.HelpMarker(Localization.GetText(LocalizationKeys.Workshop.LoadArchiveHelp));
+        ImGuiComponents.HelpMarker(Localization.GetText(LocalizationKeys.Workshop.LoadArchiveHelp));
 
         if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Workshop.ImportRecommendationsFromClipboard, "Import Recommendations From Clipboard")))
             ImportRecsFromClipboard(false);
-        ImGuiEx.HelpMarker(Localization.GetText(LocalizationKeys.Workshop.ClipboardImportHelp));
+        ImGuiComponents.HelpMarker(Localization.GetText(LocalizationKeys.Workshop.ClipboardImportHelp));
 
         DrawNextWeekFavourPlanner();
         if (_nextWeekPlan != null)
@@ -108,9 +134,9 @@ public unsafe class WorkshopOCImport {
 
         if (_config.UseFavourSolver) {
             ImGui.TextUnformatted(Localization.GetText(LocalizationKeys.Workshop.AdvancedFavourOverrides));
-            ImGuiEx.HelpMarker(Localization.GetText(LocalizationKeys.Workshop.ManualOverrideHelp));
+            ImGuiComponents.HelpMarker(Localization.GetText(LocalizationKeys.Workshop.ManualOverrideHelp));
 
-            ImGuiEx.TextV(Localization.GetText(LocalizationKeys.Workshop.Override4thWorkshopWithFavours));
+            ImGui.TextV(Localization.GetText(LocalizationKeys.Workshop.Override4thWorkshopWithFavours));
             ImGui.SameLine();
             if (ImGui.Button($"This Week##4th"))
                 OverrideSideRecsLastWorkshopSolver(false);
@@ -118,7 +144,7 @@ public unsafe class WorkshopOCImport {
             if (ImGui.Button($"Next Week##4th"))
                 OverrideSideRecsLastWorkshopSolver(true);
 
-            ImGuiEx.TextV(Localization.GetText(LocalizationKeys.Workshop.OverrideClosestWorkshopsWithFavours));
+            ImGui.TextV(Localization.GetText(LocalizationKeys.Workshop.OverrideClosestWorkshopsWithFavours));
             ImGui.SameLine();
             if (ImGui.Button($"This Week##asap"))
                 OverrideSideRecsAsapSolver(false);
@@ -131,7 +157,7 @@ public unsafe class WorkshopOCImport {
             if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Workshop.OverrideClosestWorkshopsFromClipboard, "Override closest workshops from clipboard")))
                 OverrideSideRecsAsapClipboard();
 
-            if (ImGuiEx.IconButtonWithText(Dalamud.Interface.FontAwesomeIcon.Clipboard, "Copy /favors (this week)")) {
+            if (ImGuiComponents.IconButtonWithText(Dalamud.Interface.FontAwesomeIcon.Clipboard, "Copy /favors (this week)")) {
                 try {
                     ImGui.SetClipboardText(_favourReader.CreateFavourRequestCommand(false));
                 }
@@ -140,7 +166,7 @@ public unsafe class WorkshopOCImport {
                 }
             }
             ImGui.SameLine();
-            if (ImGuiEx.IconButtonWithText(Dalamud.Interface.FontAwesomeIcon.Clipboard, "Copy /favors (next week)")) {
+            if (ImGuiComponents.IconButtonWithText(Dalamud.Interface.FontAwesomeIcon.Clipboard, "Copy /favors (next week)")) {
                 try {
                     ImGui.SetClipboardText(_favourReader.CreateFavourRequestCommand(true));
                 }
@@ -152,7 +178,7 @@ public unsafe class WorkshopOCImport {
             ImGui.Separator();
         }
 
-        ImGuiEx.TextV(Localization.GetText(LocalizationKeys.Workshop.SetSchedule));
+        ImGui.TextV(Localization.GetText(LocalizationKeys.Workshop.SetSchedule));
         ImGui.SameLine();
         if (ImGui.Button(Localization.GetLabel(LocalizationKeys.Common.ThisWeek, "This Week")))
             ApplyRecommendations(false);
@@ -190,16 +216,7 @@ public unsafe class WorkshopOCImport {
                 return;
             }
 
-            _favourReader.EnsureDemandFavoursAvailable(Service.TaskManager);
-            Service.TaskManager.Enqueue(() => {
-                try {
-                    ApplySeason(nextWeek, _favourReader.ReadFavourState(nextWeek, includeScheduled: false));
-                }
-                catch (Exception ex) {
-                    ReportError($"Error: {ex.Message}", silent);
-                }
-                return true;
-            });
+            WithFavours(() => ApplySeason(nextWeek, _favourReader.ReadFavourState(nextWeek, includeScheduled: false)), silent);
         }
         catch (Exception ex) {
             ReportError($"Error: {ex.Message}", silent);
@@ -227,9 +244,9 @@ public unsafe class WorkshopOCImport {
         if (ImGui.Button(Localization.GetLabel(LocalizationKeys.NextWeek.Plan))) {
             _nextWeekPlan = null;
             _nextWeekStatus = Localization.GetText(LocalizationKeys.NextWeek.Reading);
-            StartNextWeekOperation(PlanNextWeekFavours());
+            StartOperation(PlanNextWeekFavours());
         }
-        ImGuiEx.HelpMarker(Localization.GetText(LocalizationKeys.NextWeek.PlanHelp));
+        ImGuiComponents.HelpMarker(Localization.GetText(LocalizationKeys.NextWeek.PlanHelp));
         if (_nextWeekStatus != null)
             ImGui.TextWrapped(_nextWeekStatus);
         if (_nextWeekPlan is not { } plan)
@@ -248,7 +265,7 @@ public unsafe class WorkshopOCImport {
         using (ImRaii.Disabled(!plan.Complete || _nextWeekPlanWeek != WorkshopUtils.CurrentWeek().index)) {
             if (ImGui.Button(Localization.GetLabel(LocalizationKeys.NextWeek.Apply))) {
                 _nextWeekStatus = Localization.GetText(LocalizationKeys.NextWeek.Checking);
-                StartNextWeekOperation(ApplyNextWeekPlan(plan), applying: true);
+                StartOperation(ApplyNextWeekPlan(plan), applying: true);
             }
         }
         ImGui.SameLine();
@@ -260,10 +277,11 @@ public unsafe class WorkshopOCImport {
         DrawNextWeekChanges(plan);
     }
 
-    private void StartNextWeekOperation(IEnumerable<bool> operation, bool applying = false) {
+    private void StartOperation(IEnumerable<bool> operation, bool applying = false) {
         _applyingNextWeekPlan = applying;
-        _nextWeekOperationDeadline = Environment.TickCount64 + 20_000;
-        _nextWeekOperation = operation.GetEnumerator();
+        _operationDeadline = Environment.TickCount64 + 20_000;
+        _operation = operation.GetEnumerator();
+        IsBusy = true;
     }
 
     private IEnumerable<bool> PlanNextWeekFavours() {
@@ -341,7 +359,7 @@ public unsafe class WorkshopOCImport {
 
         using var scrollSection = ImRaii.Child("ScrollableSection");
         foreach ((var c, var r) in Recommendations.Enumerate()) {
-            ImGuiEx.TextV($"Cycle {c}:");
+            ImGui.TextV($"Cycle {c}:");
             ImGui.SameLine();
             if (ImGui.Button($"Set on Active Cycle##{c}"))
                 _applier.ApplyRecommendationToCurrentCycle(r);
@@ -391,11 +409,7 @@ public unsafe class WorkshopOCImport {
     }
 
     private void OverrideSideRecsLastWorkshopSolver(bool nextWeek) {
-        _favourReader.EnsureDemandFavoursAvailable(Service.TaskManager);
-        Service.TaskManager.Enqueue(() => {
-            OverrideSideRecsLastWorkshop(_favourReader.SolveRecOverrides(nextWeek));
-            return true;
-        });
+        WithFavours(() => OverrideSideRecsLastWorkshop(_favourReader.SolveRecOverrides(nextWeek)));
     }
 
     private void OverrideSideRecsLastWorkshop(List<WorkshopSolver.WorkshopRec> overrides) {
@@ -422,11 +436,7 @@ public unsafe class WorkshopOCImport {
     }
 
     private void OverrideSideRecsAsapSolver(bool nextWeek) {
-        _favourReader.EnsureDemandFavoursAvailable(Service.TaskManager);
-        Service.TaskManager.Enqueue(() => {
-            OverrideSideRecsAsap(_favourReader.SolveRecOverrides(nextWeek));
-            return true;
-        });
+        WithFavours(() => OverrideSideRecsAsap(_favourReader.SolveRecOverrides(nextWeek)));
     }
 
     private void OverrideSideRecsAsap(List<WorkshopSolver.WorkshopRec> overrides) {

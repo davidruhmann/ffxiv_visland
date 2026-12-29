@@ -1,5 +1,3 @@
-using ECommons.Automation;
-using ECommons;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using Lumina.Excel.Sheets;
 using visland.Helpers;
@@ -11,8 +9,7 @@ internal static class IslandModeMenu {
         // MJIHudMode row IDs differ from runtime CurrentMode values on the Chinese client.
         // Confirm the displayed HUD icon instead of comparing the runtime value to a sheet row ID.
         var mode = MJIHudMode.GetRow(RareAnimalCatalog.CaptureModeRow);
-        return mode.HasValue && GenericHelpers.TryGetAddonByName<AtkUnitBase>("MJIHud", out var hud)
-            && GenericHelpers.IsAddonReady(hud) && HasModeIcon(hud, mode.Value.Icon);
+        return mode.HasValue && Utils.TryGetReadyAddon("MJIHud", out var hud) && HasModeIcon(hud, mode.Value.Icon);
     }
 
     internal static unsafe bool HasModeIcon(AtkUnitBase* hud, uint icon)
@@ -45,7 +42,7 @@ internal static class IslandModeMenu {
         if (index < 0) return false;
         // The callback previously reached Capture (runtime mode 5); only confirmation was wrong.
         // Use the actual menu index and icon, then wait for the HUD icon to confirm the change.
-        Callback.Fire(menu, true, 0, index, (int)mode.Value.Icon, 0, 0);
+        Utils.FireCallback(menu, true, 0, index, (int)mode.Value.Icon, 0, 0);
         return true;
     }
 
@@ -56,7 +53,7 @@ internal static class IslandModeMenu {
         var index = FindEntry(menu, item.Icon, item.RowId);
         Service.Log.Information($"Rare animal capture tool menu: index={index}, pouch={pouchId}, item={item.RowId}");
         if (index < 0) return false;
-        Callback.Fire(menu, true, 0, index, (int)item.Icon, (int)item.RowId, 0);
+        Utils.FireCallback(menu, true, 0, index, (int)item.Icon, (int)item.RowId, 0);
         return true;
     }
 }

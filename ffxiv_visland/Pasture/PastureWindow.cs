@@ -1,4 +1,3 @@
-using ECommons.ImGuiMethods;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility.Raii;
 using FFXIVClientStructs.FFXIV.Client.Game.MJI;
@@ -68,13 +67,13 @@ unsafe class PastureWindow : UIAttachedWindow {
                 if (res != CollectResult.CanCollectSafely) {
                     ImGui.SameLine();
                     using (ImRaii.PushColor(ImGuiCol.Text, 0xff0000ff))
-                        ImGuiEx.TextV(res == CollectResult.EverythingCapped ? Localization.GetText(LocalizationKeys.Common.InventoryFull) : Localization.GetText(LocalizationKeys.Common.OvercapWarning));
+                        ImGui.TextV(res == CollectResult.EverythingCapped ? Localization.GetText(LocalizationKeys.Common.InventoryFull) : Localization.GetText(LocalizationKeys.Common.OvercapWarning));
                 }
             }
         }
         else {
             // TODO: think about any other global operations?
-            ImGuiEx.TextV(Localization.GetText(LocalizationKeys.Common.NothingToCollect));
+            ImGui.TextV(Localization.GetText(LocalizationKeys.Common.NothingToCollect));
         }
     }
 

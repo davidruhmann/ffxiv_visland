@@ -1,5 +1,4 @@
 ﻿using Dalamud.Interface.Windowing;
-using ECommons;
 using FFXIVClientStructs.FFXIV.Component.GUI;
 using Dalamud.Bindings.ImGui;
 using System;
@@ -24,7 +23,7 @@ public abstract class UIAttachedWindow : Window, IDisposable {
     public virtual void Dispose() { }
 
     public override unsafe void PreOpenCheck() {
-        IsOpen = GenericHelpers.TryGetAddonByName<AtkUnitBase>(_addon, out var addon) && GenericHelpers.IsAddonReady(addon);
+        IsOpen = Utils.TryGetReadyAddon(_addon, out var addon);
         if (IsOpen) {
             Position = new Vector2(addon->X + addon->GetScaledWidth(true), addon->Y);
         }

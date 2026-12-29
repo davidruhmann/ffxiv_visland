@@ -17,7 +17,7 @@ This changelog tracks changes in [the davidruhmann fork](https://github.com/davi
 #### Changed
 
 - Improved gathering route creation and grouping, ground and underwater navigation, and movement selection based on navmesh path length.
-- Integrated ECommons and clib for movement, mounted travel and dismounting.
+- Integrated clib for movement, mounted travel and dismounting.
 - Workshop schedules now use recipes unlocked at the current island rank.
 - Both Dalamud's main and configuration buttons open the gathering window.
 
@@ -28,6 +28,7 @@ This changelog tracks changes in [the davidruhmann fork](https://github.com/davi
 
 #### Maintenance
 
+- Removed the ECommons submodule and runtime dependency. Workshop actions now wait for favour data in the workshop update loop, with a 20-second timeout and cancellation when the agenda closes.
 - Updated plugin tags, repository metadata and download links for this fork. Local log files are ignored.
 - Added Release builds and package verification for Dalamud API 15. Tag creation runs manually from `master`. Pushing a version tag also triggers the release workflow.
 

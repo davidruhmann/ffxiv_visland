@@ -1,5 +1,4 @@
 using FFXIVClientStructs.FFXIV.Client.Game.MJI;
-using ECommons.Throttlers;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Game.Text.SeStringHandling;
@@ -58,7 +57,7 @@ public class GatherRouteExec : IDisposable {
     private bool _navigationWasDiving, _offMeshUsesVolume;
     private long _nextOffMeshMoveAt;
     private long _nextShortcutMoveAt, _nextShortcutCheckAt;
-    private readonly EzThrottler<string> _interact = new();
+    private readonly Throttle _interact = new();
 
     public GatherRouteExec() {
         RouteDB = Service.Config.Get<GatherRouteDB>();
@@ -147,13 +146,13 @@ public class GatherRouteExec : IDisposable {
             _movement.StopNavigation();
             _movement.Requested = false;
         }
-        if (CurrentRoute != null && Service.TaskManager.IsBusy && _movement.Active) {
+        if (CurrentRoute != null && Workshop.WorkshopOCImport.IsBusy && _movement.Active) {
             _movement.Cancel();
         }
 
         if (!Player.Available || ((Player.IsCasting || Player.Mounting || Player.IsJumping)
             && !_dismount.Active && !Service.Navmesh.MovementTaskBusy)
-            || Paused || CurrentRoute == null || Service.TaskManager.IsBusy || CurrentWaypoint >= CurrentRoute.Waypoints.Count) {
+            || Paused || CurrentRoute == null || Workshop.WorkshopOCImport.IsBusy || CurrentWaypoint >= CurrentRoute.Waypoints.Count) {
             _dismount.Reset();
             _actionGate.Reset();
             if (Paused || !Player.IsJumping) _movement.Jump.Reset();
@@ -347,7 +346,7 @@ public class GatherRouteExec : IDisposable {
                         StopForFullNode();
                         return;
                     }
-                    if (_interact.Throttle("gather-interaction", 500)) {
+                    if (_interact.TryUse(500)) {
                         SetState(State.Interacting);
                         Service.Log.Debug("Interacting...");
                         TargetSystem.Instance()->OpenObjectInteraction(interactObj);
@@ -366,7 +365,7 @@ public class GatherRouteExec : IDisposable {
 
         }
 
-        if (Service.TaskManager.IsBusy) return; // let interactions play out
+        if (Workshop.WorkshopOCImport.IsBusy) return; // let interactions play out
 
         if (!ContinueToNext) {
             Finish();

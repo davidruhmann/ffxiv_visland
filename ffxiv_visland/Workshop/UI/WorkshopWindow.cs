@@ -52,7 +52,7 @@ unsafe class WorkshopWindow : UIAttachedWindow {
             _oc.LoadSeasonRecs(false, silent: true);
     }
 
-    public override void Dispose() => _oc.CancelNextWeekOperation();
+    public override void Dispose() => _oc.CancelOperation();
 
     private void DrawSettings() {
         if (ImGui.Checkbox(Localization.GetLabel(LocalizationKeys.Workshop.AutoSelectNextCycle, "Automatically select next cycle on open"), ref _config.AutoOpenNextDay))
